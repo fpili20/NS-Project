@@ -30,6 +30,9 @@ src/                 pipeline principale (eseguire main.py)
   optimizer.py       soglia per protocollo (punto a z-score uguale tra le due classi) e direzione
   classifiers.py     classificatori a soglia singola e multi-soglia (OR / AND)
   metrics.py         TP/TN/FP/FN, Precision, Recall, FPR, F1, Accuracy, dettaglio per categoria
+  experiments.py     tutti gli esperimenti della relazione (figure, tabelle, results/results.json)
+report/              relazione LaTeX (IEEEtran): main.tex, figures/, tables/, main.pdf
+results/             risultati numerici degli esperimenti
 dataset_analisys/    script esplorativi usati durante l'analisi dei dataset
 data/                CSV dei dataset (non versionati)
 ```
@@ -49,4 +52,13 @@ Put the CSV files (e.g. `Train_Test_Network.csv` for ToN_IoT) in the `data/` dir
 ```
 pip install -r requirements.txt
 python src/main.py
+```
+
+## Esperimenti e relazione
+Gli esperimenti richiedono `data/Train_Test_Network.csv` (ToN_IoT) e i due CSV partizionati di UNSW-NB15
+(`UNSW_NB15_training-set.csv`, `UNSW_NB15_testing-set.csv`). Rigenerano tutte le figure e le tabelle della relazione:
+
+```
+python src/experiments.py
+cd report && latexmk -pdf main.tex
 ```

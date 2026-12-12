@@ -11,3 +11,11 @@ __pycache__/
 .idea/
 .venv/
 gemini-runs/
+
+# LaTeX build
+report/*.aux
+report/*.log
+report/*.out
+report/*.fls
+report/*.fdb_latexmk
+report/*.synctex.gz

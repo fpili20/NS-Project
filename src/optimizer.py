@@ -33,10 +33,14 @@ def plot_gaussian_intersection(benign_vals, malicious_vals, mu_b, sig_b, mu_m, s
     plt.show()
 
 
-def find_best_threshold(features_list, true_labels, protocol='tcp', show_plot=False):
+def find_best_threshold(features_list, true_labels, protocol='tcp', show_plot=False, method='zscore', verbose=True):
     """
     Calcola la soglia ottimale e impara dinamicamente la direzione dell'anomalia.
     Restituisce un dizionario con soglia e regola di direzione.
+
+    method = 'zscore' -> punto a z-score uguale tra le due classi (default, formula in forma chiusa)
+    method = 'gauss'  -> intersezione esatta delle due PDF gaussiane (radice tra le due medie)
+    method = 'youden' -> soglia empirica che massimizza TPR - FPR (indice di Youden, punto ottimo della ROC)
     """
     benign_vals = [f[protocol] for f, label in zip(features_list, true_labels) if label == 'Benevolent']
     malicious_vals = [f[protocol] for f, label in zip(features_list, true_labels) if label == 'Malevolent']
@@ -61,15 +65,60 @@ def find_best_threshold(features_list, true_labels, protocol='tcp', show_plot=Fa
     # 2. INTELLIGENZA ADATTIVA: Inferenza della direzione dell'attacco
     direction = 'greater' if mu_m > mu_b else 'less'
 
-    print(f"\n[Optimizer] Statistical Analysis for {protocol.upper()}:")
-    print(f"  - Benevolent: Mean = {mu_b:.4f}, Std = {sig_b:.4f}")
-    print(f"  - Malevolent: Mean = {mu_m:.4f}, Std = {sig_m:.4f}")
-    print(f"  -> Calculated Optimal Threshold: {optimal_threshold:.4f} (Rule: {direction})")
+    if method == 'gauss':
+        optimal_threshold = gaussian_intersection(mu_b, sig_b, mu_m, sig_m)
+    elif method == 'youden':
+        optimal_threshold = youden_threshold(benign_vals, malicious_vals, direction)
+    elif method != 'zscore':
+        raise ValueError(f"Metodo soglia non valido: {method!r}")
+
+    if verbose:
+        print(f"\n[Optimizer] Statistical Analysis for {protocol.upper()}:")
+        print(f"  - Benevolent: Mean = {mu_b:.4f}, Std = {sig_b:.4f}")
+        print(f"  - Malevolent: Mean = {mu_m:.4f}, Std = {sig_m:.4f}")
+        print(f"  -> Calculated Optimal Threshold: {optimal_threshold:.4f} (Rule: {direction})")
 
     if show_plot:
         plot_gaussian_intersection(benign_vals, malicious_vals, mu_b, sig_b, mu_m, sig_m, optimal_threshold, protocol)
 
     return {
         'threshold': round(optimal_threshold, 4),
-        'direction': direction
+        'direction': direction,
+        'mu_b': mu_b, 'sig_b': sig_b, 'mu_m': mu_m, 'sig_m': sig_m
     }
+
+
+def gaussian_intersection(mu_b, sig_b, mu_m, sig_m):
+    """
+    Intersezione esatta di N(mu_b, sig_b) e N(mu_m, sig_m): si risolve
+    log N_b(x) = log N_m(x), equazione di 2o grado in x. Si sceglie la radice
+    compresa tra le due medie; se non esiste si ricade sul punto a z-score uguale.
+    """
+    zscore = (mu_b * sig_m + mu_m * sig_b) / (sig_b + sig_m)
+    if abs(sig_b - sig_m) < 1e-12:
+        return (mu_b + mu_m) / 2
+    a = 1 / (2 * sig_b ** 2) - 1 / (2 * sig_m ** 2)
+    b = mu_m / sig_m ** 2 - mu_b / sig_b ** 2
+    c = mu_b ** 2 / (2 * sig_b ** 2) - mu_m ** 2 / (2 * sig_m ** 2) + np.log(sig_b / sig_m)
+    disc = b ** 2 - 4 * a * c
+    if disc < 0:
+        return zscore
+    roots = [(-b + np.sqrt(disc)) / (2 * a), (-b - np.sqrt(disc)) / (2 * a)]
+    lo, hi = min(mu_b, mu_m), max(mu_b, mu_m)
+    inside = [r for r in roots if lo <= r <= hi]
+    return inside[0] if inside else zscore
+
+
+def youden_threshold(benign_vals, malicious_vals, direction):
+    """Soglia empirica che massimizza TPR - FPR sul training set (punto ottimo della curva ROC)."""
+    b = np.asarray(benign_vals, dtype=float)
+    m = np.asarray(malicious_vals, dtype=float)
+    vals = np.unique(np.concatenate([b, m]))
+    cands = np.concatenate([[vals[0] - 1e-6], (vals[:-1] + vals[1:]) / 2, [vals[-1] + 1e-6]])
+    if direction == 'greater':
+        tpr = (m[None, :] > cands[:, None]).mean(axis=1)
+        fpr = (b[None, :] > cands[:, None]).mean(axis=1)
+    else:
+        tpr = (m[None, :] < cands[:, None]).mean(axis=1)
+        fpr = (b[None, :] < cands[:, None]).mean(axis=1)
+    return float(cands[np.argmax(tpr - fpr)])
