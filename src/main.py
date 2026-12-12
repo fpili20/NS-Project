@@ -1,78 +1,64 @@
 import config
-from data_loader import load_and_preprocess, create_subsets
-from features import get_all_features, plot_proto_percentages
+from data_loader import load_and_preprocess, create_subsets, train_test_split_subsets
+from features import get_all_features
 from optimizer import find_best_threshold
 from classifiers import classify_tcp, classify_udp, classify_icmp, classify_multi
-from metrics import calculate_metrics
+from metrics import (calculate_metrics, calculate_multiclass_metrics,
+                     plot_custom_multiclass_matrix, print_comparison_table)
+
+PROTOCOLS = ('tcp', 'udp', 'icmp')
 
 
 def main():
-    print("=== AVVIO PROGETTO NETWORK SECURITY ===")
+    print("=== NTC MULTI-SOGLIA ===")
+    print(f"Dataset: {config.FILE_PATH}")
+    print(f"Blocchi da {config.SUBSET_SIZE} | modalita' '{config.SUBSET_MODE}' | shuffle={config.SHUFFLE} "
+          f"| test={config.TEST_SIZE:.0%}")
 
-    # 1. Caricamento Dati
+    # STEP 1: caricamento, pulizia e creazione dei blocchi
     df = load_and_preprocess(config.FILE_PATH)
     if df is None:
         return
+    subsets = create_subsets(df, config.SUBSET_SIZE, config.SUBSET_MODE)
 
-    # 2. Creazione Subsets
-    subsets_normal, subsets_malevolent = create_subsets(df, config.SUBSET_SIZE)
-    print(f"Creati {len(subsets_normal)} subset Benevoli e {len(subsets_malevolent)} subset Malevoli.")
+    # STEP 2: estrazione delle feature (% TCP/UDP/ICMP + etichetta del blocco)
+    features_list = get_all_features(subsets)
 
-    # 3. Estrazione Features
-    feat_normal = get_all_features(subsets_normal)
-    feat_malevolent = get_all_features(subsets_malevolent)
+    # STEP 3: split train/test stratificato sui blocchi
+    train, test = train_test_split_subsets(features_list)
+    n_ben = sum(f['true_label'] == 'Benevolent' for f in features_list)
+    print(f"Blocchi totali: {len(features_list)} ({n_ben} Benevolent, {len(features_list) - n_ben} Malevolent)")
+    print(f"Train: {len(train)} blocchi | Test: {len(test)} blocchi")
+    if n_ben == 0 or n_ben == len(features_list):
+        print("[ATTENZIONE] Tutti i blocchi hanno la stessa etichetta: le soglie non sono significative. "
+              "Con SUBSET_MODE='mixed' prova SHUFFLE=False.")
 
-    # (Opzionale) Plot delle features TCP
-    tcp_normal = [f['tcp'] for f in feat_normal]
-    tcp_malevolent = [f['tcp'] for f in feat_malevolent]
-    # Scommenta la riga sotto per vedere il grafico
-    plot_proto_percentages(tcp_normal, tcp_malevolent, 'tcp')
+    # STEP 4: soglie calcolate SOLO sul train
+    train_labels = [f['true_label'] for f in train]
+    rules = {p: find_best_threshold(train, train_labels, protocol=p, show_plot=config.SHOW_PLOTS)
+             for p in PROTOCOLS}
 
-    # 4. Creazione dataset di test combinato per l'ottimizzatore e le metriche
-    all_features = feat_normal + feat_malevolent
-    true_labels = ["Benevolent"] * len(feat_normal) + ["Malevolent"] * len(feat_malevolent)
-
-    # 5. Ottimizzazione Soglia Automatica e Generazione Grafici
-    print("\n--- Avvio Ottimizzatore Analitico ---")
-
-    optimal_tcp_thresh = find_best_threshold(all_features, true_labels, protocol='tcp', show_plot=True)
-    optimal_udp_thresh = find_best_threshold(all_features, true_labels, protocol='udp', show_plot=True)
-    optimal_icmp_thresh = find_best_threshold(all_features, true_labels, protocol='icmp', show_plot=True)
-
-    # 6. Preparazione Soglie per Classificazione Multi-Soglia
-    dynamic_thresholds = {
-        'tcp': optimal_tcp_thresh,
-        'udp': optimal_udp_thresh,
-        'icmp': optimal_icmp_thresh
+    # STEP 5: classificazione del test set e confronto tra classificatori
+    test_labels = [f['true_label'] for f in test]
+    classifiers = {
+        'Solo TCP': lambda f: classify_tcp(f, rules['tcp']),
+        'Solo UDP': lambda f: classify_udp(f, rules['udp']),
+        'Solo ICMP': lambda f: classify_icmp(f, rules['icmp']),
+        'Multi (OR)': lambda f: classify_multi(f, rules, logic='or'),
+        'Multi (AND)': lambda f: classify_multi(f, rules, logic='and'),
     }
+    predictions = {name: [clf(f) for f in test] for name, clf in classifiers.items()}
+    results = {name: calculate_metrics(test_labels, preds) for name, preds in predictions.items()}
 
-    # 7. Classificazione e Valutazione
-    print("\n--- Fase di Classificazione e Valutazione ---")
+    print("\n=== CONFRONTO SUL TEST SET ===")
+    print_comparison_table(results)
 
-    preds_tcp = []
-    preds_udp = []
-    preds_icmp = []
-    preds_multi = []
+    best = max(results, key=lambda n: (results[n]['F1'], -results[n]['FPR']))
+    print(f"\nMigliore per F1: {best}")
 
-    # Il processo alle intenzioni: i classificatori valutano ogni subset
-    for feat in all_features:
-        preds_tcp.append(classify_tcp(feat, dynamic_thresholds['tcp']))
-        preds_udp.append(classify_udp(feat, dynamic_thresholds['udp']))
-        preds_icmp.append(classify_icmp(feat, dynamic_thresholds['icmp']))
-        preds_multi.append(classify_multi(feat, dynamic_thresholds))
-
-    # 8. Stampa a confronto le metriche
-    print("\n[Risultati Classificatore Singolo - Solo TCP]")
-    print(calculate_metrics(true_labels, preds_tcp))
-
-    print("\n[Risultati Classificatore Singolo - Solo UDP]")
-    print(calculate_metrics(true_labels, preds_udp))
-
-    print("\n[Risultati Classificatore Singolo - Solo ICMP]")
-    print(calculate_metrics(true_labels, preds_icmp))
-
-    print("\n[Risultati Classificatore Combinato - MULTI-SOGLIA]")
-    print(calculate_metrics(true_labels, preds_multi))
+    print("\n=== DETTAGLIO PER CATEGORIA (Multi OR, test set) ===")
+    calculate_multiclass_metrics(test, predictions['Multi (OR)'])
+    plot_custom_multiclass_matrix(test, predictions['Multi (OR)'], show=config.SHOW_PLOTS)
 
 
 if __name__ == "__main__":

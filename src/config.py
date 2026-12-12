@@ -1,8 +1,13 @@
+import os
+
+# Cartella data/ risolta rispetto a questo file: il programma gira da qualsiasi directory
+DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+
 # ==========================================
 # 1. CONFIGURAZIONE DATASET: ToN_IoT
 # ==========================================
 TON_IOT_CONFIG = {
-    'file_path': r"../data/Train_Test_Network.csv",
+    'file_path': os.path.join(DATA_DIR, "Train_Test_Network.csv"),
     'has_header': True,
     'target_col': 'type',
     'proto_col': 'proto',
@@ -24,8 +29,7 @@ TON_IOT_CONFIG = {
 # 2. CONFIGURAZIONE DATASET: UNSW Processed (Training / Testing set con intestazione)
 # ==========================================
 UNSW_PROCESSED_CONFIG = {
-    'file_path': r"../data/UNSW_NB15_testing-set.csv",
-    #'file_path': r"../data/UNSW_NB15_training-set.csv",
+    'file_path': os.path.join(DATA_DIR, "UNSW_NB15_testing-set.csv"),
     'has_header': True,
     'target_col': 'attack_cat',
     'proto_col': 'proto',
@@ -57,10 +61,10 @@ UNSW_NB15_RAW_COLUMNS = [
 ]
 
 UNSW_RAW_CONFIG = {
-    #'file_path': r"../data/UNSW-NB15_1.csv",
-    #'file_path': r"../data/UNSW-NB15_2.csv",
-    #'file_path': r"../data/UNSW-NB15_3.csv",
-    'file_path': r"../data/UNSW-NB15_4.csv",
+    #'file_path': os.path.join(DATA_DIR, "UNSW-NB15_1.csv"),
+    #'file_path': os.path.join(DATA_DIR, "UNSW-NB15_2.csv"),
+    #'file_path': os.path.join(DATA_DIR, "UNSW-NB15_3.csv"),
+    'file_path': os.path.join(DATA_DIR, "UNSW-NB15_4.csv"),
     'has_header': False,
     'names': UNSW_NB15_RAW_COLUMNS,
     'target_col': 'attack_cat',
@@ -88,11 +92,23 @@ UNSW_RAW_CONFIG = {
 # PROFILO ATTIVO (Scegli quale attivare decommentando la riga)
 # ---------------------------------------------------------
 #ACTIVE_PROFILE = UNSW_PROCESSED_CONFIG
-#ACTIVE_PROFILE = TON_IOT_CONFIG
-ACTIVE_PROFILE = UNSW_RAW_CONFIG
+ACTIVE_PROFILE = TON_IOT_CONFIG
+#ACTIVE_PROFILE = UNSW_RAW_CONFIG
 
-# Parametri di raggruppamento e variabili esportate lette dagli altri moduli
 SUBSET_SIZE = 500
+
+# Shuffle globale delle righe prima di creare i blocchi (rimuove i pattern temporali)
+SHUFFLE = True
+# Modalita' di creazione dei blocchi:
+#   'pure'  -> blocchi di una sola classe (Benevolent o Malevolent): esperimento principale
+#   'mixed' -> blocchi presi in ordine dal traffico misto, etichetta = classe di maggioranza.
+#              Con SHUFFLE = True quasi tutti i blocchi hanno la stessa etichetta ("paradosso dello shuffle")
+SUBSET_MODE = 'pure'
+# Quota di blocchi usata per il test (le soglie si calcolano solo sul train)
+TEST_SIZE = 0.3
+RANDOM_STATE = 42
+# Mostrare i grafici (istogrammi/gaussiane e matrice per categoria)
+SHOW_PLOTS = True
 FILE_PATH = ACTIVE_PROFILE['file_path']
 HAS_HEADER = ACTIVE_PROFILE.get('has_header', True)
 COLUMN_NAMES = ACTIVE_PROFILE.get('names', None)

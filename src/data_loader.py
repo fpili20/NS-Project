@@ -1,16 +1,7 @@
 import pandas as pd
 import config
 
-# Elenco ufficiale delle 49 colonne dei file raw di UNSW-NB15
-UNSW_NB15_RAW_COLUMNS = [
-    "srcip", "sport", "dstip", "dsport", "proto", "state", "dur", "sbytes", "dbytes",
-    "sttl", "dttl", "sloss", "dloss", "service", "Sload", "Dload", "Spkts", "Dpkts",
-    "swin", "dwin", "stcpb", "dtcpb", "smeansz", "dmeansz", "trans_depth", "res_bdy_len",
-    "Sjit", "Djit", "Stime", "Ltime", "Sintpkt", "Dintpkt", "tcprtt", "synack", "ackdat",
-    "is_sm_ips_ports", "ct_state_ttl", "ct_flw_http_mthd", "is_ftp_login", "ct_ftp_cmd",
-    "ct_srv_src", "ct_srv_dst", "ct_dst_ltm", "ct_src_ltm", "ct_src_dport_ltm",
-    "ct_dst_sport_ltm", "ct_dst_src_ltm", "attack_cat", "label"
-]
+import numpy as np
 
 
 def load_and_preprocess(file_path=None):
@@ -24,7 +15,7 @@ def load_and_preprocess(file_path=None):
         if has_header:
             traffic_df = pd.read_csv(file_path, low_memory=False)
         else:
-            traffic_df = pd.read_csv(file_path, header=None, names=UNSW_NB15_RAW_COLUMNS, low_memory=False)
+            traffic_df = pd.read_csv(file_path, header=None, names=config.COLUMN_NAMES, low_memory=False)
 
         print(f"[Data Loader] Dataset caricato! Dimensioni: {traffic_df.shape}")
 
@@ -44,41 +35,32 @@ def load_and_preprocess(file_path=None):
             print(f"  - {str(proto).upper()}: {count} pacchetti")
         print("---------------------------------------------------\n")
 
-        # Shuffling per evitare pattern sequenziali
-        traffic_df = traffic_df.sample(frac=1, random_state=42).reset_index(drop=True)
-
-        # Identifichiamo dinamicamente le colonne dal config attivo
+        # Shuffling globale (configurabile): rimuove i pattern temporali del traffico
+        if getattr(config, 'SHUFFLE', True):
+            traffic_df = traffic_df.sample(frac=1, random_state=config.RANDOM_STATE).reset_index(drop=True)
         proto_col = config.PROTO_COL
         target_col = config.TARGET_COL
         mapping = config.CATEGORY_MAPPING
 
-        # Gestione valori mancanti nella colonna target (es. normali a NaN nei raw)
+        # Gestione valori mancanti
         if target_col in traffic_df.columns:
             traffic_df[target_col] = traffic_df[target_col].fillna('Normal')
         else:
-            # Fallback se il target_col configurato non esiste nel df
             target_col = 'attack_cat' if 'attack_cat' in traffic_df.columns else 'type'
             traffic_df[target_col] = traffic_df[target_col].fillna('Normal')
 
-        # Isoliamo i campi utili
         clean_df = traffic_df[[proto_col, target_col]].copy()
-
-        # Pulizia di eventuali spazi bianchi nelle stringhe delle categorie
         clean_df[target_col] = clean_df[target_col].astype(str).str.strip()
-
-        # Mappatura in macro-classi tramite il dizionario del profilo attivo
+        clean_df['original_type'] = clean_df[target_col].copy()
         clean_df[target_col] = clean_df[target_col].replace(mapping)
 
-        # Fallback basato sulla colonna label binaria (se presente nei raw di UNSW)
         if 'label' in traffic_df.columns:
             mask_normal = (traffic_df['label'] == 0)
             clean_df.loc[mask_normal, target_col] = 'Benevolent'
             mask_attack = (traffic_df['label'] > 0)
             clean_df.loc[mask_attack, target_col] = 'Malevolent'
 
-        # Normalizzazione finale dei nomi colonna per la pipeline
         clean_df = clean_df.rename(columns={proto_col: 'proto', target_col: 'type'})
-
         return clean_df
 
     except FileNotFoundError:
@@ -88,21 +70,48 @@ def load_and_preprocess(file_path=None):
         print(f"[ERRORE] Si è verificato un errore durante il caricamento: {e}")
         return None
 
+def create_subsets(df, subset_size=None, mode=None):
+    """
+    Divide il traffico in blocchi da `subset_size` pacchetti.
+    Restituisce SEMPRE un'unica lista di DataFrame (blocchi incompleti scartati).
 
-def create_subsets(df, subset_size=None):
+    mode = 'pure'  -> blocchi di una sola classe: si separano Benevolent e Malevolent
+                      e si divide ciascuna classe in blocchi.
+    mode = 'mixed' -> blocchi presi in ordine dal traffico misto; l'etichetta del blocco
+                      sara' la classe di maggioranza (calcolata in features.py).
+    """
     if subset_size is None:
         subset_size = config.SUBSET_SIZE
+    if mode is None:
+        mode = getattr(config, 'SUBSET_MODE', 'pure')
 
-    # Separiamo in base alla classe standardizzata 'type'
-    df_benevolent = df[df['type'] == 'Benevolent']
-    df_malevolent = df[df['type'] == 'Malevolent']
+    def _chunks(frame):
+        n = len(frame) // subset_size
+        return [frame.iloc[i * subset_size:(i + 1) * subset_size] for i in range(n)]
 
-    # Creiamo i subset
-    subsets_normal = [df_benevolent[i:i + subset_size] for i in range(0, len(df_benevolent), subset_size)]
-    subsets_malevolent = [df_malevolent[i:i + subset_size] for i in range(0, len(df_malevolent), subset_size)]
+    if mode == 'pure':
+        return _chunks(df[df['type'] == 'Benevolent']) + _chunks(df[df['type'] == 'Malevolent'])
+    if mode == 'mixed':
+        return _chunks(df)
+    raise ValueError(f"SUBSET_MODE non valido: {mode!r} (usa 'pure' o 'mixed')")
 
-    # Filtriamo i subset scartando quelli incompleti
-    subsets_normal = [s for s in subsets_normal if len(s) == subset_size]
-    subsets_malevolent = [s for s in subsets_malevolent if len(s) == subset_size]
 
-    return subsets_normal, subsets_malevolent
+def train_test_split_subsets(features_list, test_size=None, random_state=None):
+    """
+    Split stratificato per classe dei blocchi (lista di dizionari di feature).
+    Le soglie vanno calcolate SOLO sul train e valutate sul test.
+    """
+    if test_size is None:
+        test_size = config.TEST_SIZE
+    if random_state is None:
+        random_state = config.RANDOM_STATE
+
+    rng = np.random.default_rng(random_state)
+    train, test = [], []
+    for label in sorted({f['true_label'] for f in features_list}):
+        group = [f for f in features_list if f['true_label'] == label]
+        idx = rng.permutation(len(group))
+        n_test = int(round(len(group) * test_size))
+        test += [group[i] for i in idx[:n_test]]
+        train += [group[i] for i in idx[n_test:]]
+    return train, test

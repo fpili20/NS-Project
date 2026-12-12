@@ -8,5 +8,5 @@ detect malicious IoT traffic.
 """
 
 __version__ = "1.0.0"
-__author__ = "Federico Pili & [Colleague Name]"
+__author__ = "Federico Pili & Emanuele Arzedi"
 __description__ = "IoT Network Traffic Classifier for Network Security Exam"
