@@ -1,16 +1,7 @@
 import pandas as pd
 import config
 
-# Elenco ufficiale delle 49 colonne dei file raw di UNSW-NB15
-UNSW_NB15_RAW_COLUMNS = [
-    "srcip", "sport", "dstip", "dsport", "proto", "state", "dur", "sbytes", "dbytes",
-    "sttl", "dttl", "sloss", "dloss", "service", "Sload", "Dload", "Spkts", "Dpkts",
-    "swin", "dwin", "stcpb", "dtcpb", "smeansz", "dmeansz", "trans_depth", "res_bdy_len",
-    "Sjit", "Djit", "Stime", "Ltime", "Sintpkt", "Dintpkt", "tcprtt", "synack", "ackdat",
-    "is_sm_ips_ports", "ct_state_ttl", "ct_flw_http_mthd", "is_ftp_login", "ct_ftp_cmd",
-    "ct_srv_src", "ct_srv_dst", "ct_dst_ltm", "ct_src_ltm", "ct_src_dport_ltm",
-    "ct_dst_sport_ltm", "ct_dst_src_ltm", "attack_cat", "label"
-]
+import numpy as np
 
 
 def load_and_preprocess(file_path=None):
@@ -24,7 +15,7 @@ def load_and_preprocess(file_path=None):
         if has_header:
             traffic_df = pd.read_csv(file_path, low_memory=False)
         else:
-            traffic_df = pd.read_csv(file_path, header=None, names=UNSW_NB15_RAW_COLUMNS, low_memory=False)
+            traffic_df = pd.read_csv(file_path, header=None, names=config.COLUMN_NAMES, low_memory=False)
 
         print(f"[Data Loader] Dataset caricato! Dimensioni: {traffic_df.shape}")
 
@@ -44,8 +35,9 @@ def load_and_preprocess(file_path=None):
             print(f"  - {str(proto).upper()}: {count} pacchetti")
         print("---------------------------------------------------\n")
 
-        # Shuffling globale (riattivato come richiesto)
-        traffic_df = traffic_df.sample(frac=1, random_state=42).reset_index(drop=True)
+        # Shuffling globale (configurabile): rimuove i pattern temporali del traffico
+        if getattr(config, 'SHUFFLE', True):
+            traffic_df = traffic_df.sample(frac=1, random_state=config.RANDOM_STATE).reset_index(drop=True)
         proto_col = config.PROTO_COL
         target_col = config.TARGET_COL
         mapping = config.CATEGORY_MAPPING
@@ -78,18 +70,48 @@ def load_and_preprocess(file_path=None):
         print(f"[ERRORE] Si è verificato un errore durante il caricamento: {e}")
         return None
 
-def create_subsets(df, subset_size=None):
+def create_subsets(df, subset_size=None, mode=None):
     """
-    Crea subset dividendoli dal dataframe globale GIA' MISTO.
-    CORREZIONE: non effettua più la separazione forzata pre-chunking.
-    I subset restituiti non sono divisi in liste "normali" e "malevoli",
-    perché la classificazione va fatta successivamente.
-    Restituisce un'unica lista di subset eterogenei.
+    Divide il traffico in blocchi da `subset_size` pacchetti.
+    Restituisce SEMPRE un'unica lista di DataFrame (blocchi incompleti scartati).
+
+    mode = 'pure'  -> blocchi di una sola classe: si separano Benevolent e Malevolent
+                      e si divide ciascuna classe in blocchi.
+    mode = 'mixed' -> blocchi presi in ordine dal traffico misto; l'etichetta del blocco
+                      sara' la classe di maggioranza (calcolata in features.py).
     """
     if subset_size is None:
         subset_size = config.SUBSET_SIZE
+    if mode is None:
+        mode = getattr(config, 'SUBSET_MODE', 'pure')
 
-    num_subsets = len(df) // subset_size
-    subsets = [df.iloc[i * subset_size : (i + 1) * subset_size] for i in range(num_subsets)]
-    
-    return subsets
+    def _chunks(frame):
+        n = len(frame) // subset_size
+        return [frame.iloc[i * subset_size:(i + 1) * subset_size] for i in range(n)]
+
+    if mode == 'pure':
+        return _chunks(df[df['type'] == 'Benevolent']) + _chunks(df[df['type'] == 'Malevolent'])
+    if mode == 'mixed':
+        return _chunks(df)
+    raise ValueError(f"SUBSET_MODE non valido: {mode!r} (usa 'pure' o 'mixed')")
+
+
+def train_test_split_subsets(features_list, test_size=None, random_state=None):
+    """
+    Split stratificato per classe dei blocchi (lista di dizionari di feature).
+    Le soglie vanno calcolate SOLO sul train e valutate sul test.
+    """
+    if test_size is None:
+        test_size = config.TEST_SIZE
+    if random_state is None:
+        random_state = config.RANDOM_STATE
+
+    rng = np.random.default_rng(random_state)
+    train, test = [], []
+    for label in sorted({f['true_label'] for f in features_list}):
+        group = [f for f in features_list if f['true_label'] == label]
+        idx = rng.permutation(len(group))
+        n_test = int(round(len(group) * test_size))
+        test += [group[i] for i in idx[:n_test]]
+        train += [group[i] for i in idx[n_test:]]
+    return train, test

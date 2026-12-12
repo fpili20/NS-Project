@@ -21,17 +21,13 @@ def classify_icmp(features, rule):
     return "Malevolent" if evaluate_rule(features['icmp'], rule) else "Benevolent"
 
 
-def classify_multi(features, rules):
+def classify_multi(features, rules, logic='or'):
     """
     Classificatore combinato NTC (Multi-Soglia).
     Valuta simultaneamente i 3 protocolli applicando le regole adattive.
+      logic='or'  -> malevolo se ALMENO UN protocollo e' anomalo (piu' recall, piu' falsi positivi)
+      logic='and' -> malevolo solo se TUTTI i protocolli sono anomali (meno falsi positivi)
     """
-    is_mal_tcp = evaluate_rule(features['tcp'], rules['tcp'])
-    is_mal_udp = evaluate_rule(features['udp'], rules['udp'])
-    is_mal_icmp = evaluate_rule(features['icmp'], rules['icmp'])
-
-    # Logica OR: se anche un solo protocollo mostra un'anomalia, il blocco è malevolo
-    if is_mal_tcp or is_mal_udp or is_mal_icmp:
-        return "Malevolent"
-
-    return "Benevolent"
+    checks = [evaluate_rule(features[p], rules[p]) for p in ('tcp', 'udp', 'icmp')]
+    is_mal = all(checks) if logic == 'and' else any(checks)
+    return "Malevolent" if is_mal else "Benevolent"

@@ -51,7 +51,11 @@ def find_best_threshold(features_list, true_labels, protocol='tcp', show_plot=Fa
     mu_m = np.mean(malicious_vals)
     sig_m = np.std(malicious_vals) + 1e-9
 
-    # 1. Calcolo Analitico della Soglia tramite Intersezione Gaussiana Ponderata
+    # 1. Soglia analitica: punto tra le due medie pesato sulle deviazioni standard.
+    #    E' il punto in cui le due classi hanno lo stesso z-score:
+    #    (t - mu_b) / sig_b = (mu_m - t) / sig_m.
+    #    Coincide con l'intersezione delle due gaussiane solo se sig_b == sig_m;
+    #    altrimenti ne e' un'approssimazione (l'intersezione esatta richiede un'equazione di 2o grado).
     optimal_threshold = (mu_b * sig_m + mu_m * sig_b) / (sig_b + sig_m)
 
     # 2. INTELLIGENZA ADATTIVA: Inferenza della direzione dell'attacco

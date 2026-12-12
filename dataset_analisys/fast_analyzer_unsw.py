@@ -16,7 +16,7 @@ import pandas as pd
 # ==========================================
 # 1. Initial Configuration and Loading
 # ==========================================
-FILE_PATH = r"../data/UNSW_NB15_training-set.csv"
+FILE_PATH = r"../data/UNSW-NB15_1.csv"  # file raw: 49 colonne senza header
 
 # Official list of 49 columns for UNSW-NB15 raw files
 UNSW_NB15_RAW_COLUMNS = [

@@ -17,15 +17,30 @@ def calculate_metrics(true_labels, predicted_labels):
     precision = TP / (TP + FP) if (TP + FP) > 0 else 0.0
     recall = TP / (TP + FN) if (TP + FN) > 0 else 0.0
     accuracy = (TP + TN) / (TP + TN + FP + FN) if (TP + TN + FP + FN) > 0 else 0.0
+    # False Positive Rate: frazione di blocchi benigni classificati come malevoli
+    fpr = FP / (FP + TN) if (FP + TN) > 0 else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
 
     return {
         'TP': TP, 'TN': TN, 'FP': FP, 'FN': FN,
         'Precision': round(precision, 4),
         'Recall': round(recall, 4),
+        'FPR': round(fpr, 4),
+        'F1': round(f1, 4),
         'Accuracy': round(accuracy, 4)
     }
 
-def plot_custom_multiclass_matrix(features_list, predicted_labels, title="One-vs-All Detection Matrix"):
+
+def print_comparison_table(results):
+    """Stampa a confronto le metriche di piu' classificatori. results: {nome: dict di calculate_metrics}"""
+    cols = ['TP', 'TN', 'FP', 'FN', 'Precision', 'Recall', 'FPR', 'F1', 'Accuracy']
+    header = f"{'Classificatore':<16}" + "".join(f"{c:>10}" for c in cols)
+    print(header)
+    print("-" * len(header))
+    for name, m in results.items():
+        print(f"{name:<16}" + "".join(f"{m[c]:>10}" for c in cols))
+
+def plot_custom_multiclass_matrix(features_list, predicted_labels, title="One-vs-All Detection Matrix", show=True):
     """
     Genera una matrice Nx2 usando SOLO Matplotlib.
     Mappa ogni specifica classe di attacco contro la previsione binaria dell'NTC.
@@ -70,10 +85,25 @@ def plot_custom_multiclass_matrix(features_list, predicted_labels, title="One-vs
                     fontsize=12, fontweight='bold')
 
     fig.tight_layout()
-    plt.show()
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
 
 def calculate_multiclass_metrics(features_list, predicted_labels):
-    """Calcola la Recall e i falsi negativi testuali per ogni singola categoria di attacco."""
-    # (Mantieni qui il codice originale che avevamo fatto per la stampa testuale)
-    # ... [Ometto per brevità, tieni quello che c'era] ...
-    pass
+    """
+    Per ogni categoria originale (classe di maggioranza del blocco) stampa quanti blocchi
+    sono stati classificati Malevolent. Per gli attacchi e' la Recall (detection rate),
+    per il traffico normale e' il FPR.
+    """
+    results = {}
+    for feat, pred in zip(features_list, predicted_labels):
+        cat = feat['original_type']
+        tot, mal = results.get(cat, (0, 0))
+        results[cat] = (tot + 1, mal + (pred == 'Malevolent'))
+
+    print(f"{'Categoria':<16}{'Blocchi':>10}{'-> Malevolent':>15}{'Tasso':>10}")
+    for cat in sorted(results):
+        tot, mal = results[cat]
+        print(f"{cat:<16}{tot:>10}{mal:>15}{mal / tot:>10.2%}")
+    return {cat: round(mal / tot, 4) for cat, (tot, mal) in results.items()}

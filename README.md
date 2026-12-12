@@ -21,6 +21,32 @@ Implement a compound logical rule (e.g., $TCP\% > T_1 \land UDP\% < T_2$) to sep
 ### 4. Performance Evaluation
 Validate the classifier and calculate a complete set of metrics studied in the theoretical lectures: Accuracy, Precision, Recall (TPR), and False Positive Rate (FPR).
 
+## Struttura
+```
+src/                 pipeline principale (eseguire main.py)
+  config.py          dataset attivo e parametri (SUBSET_SIZE, SHUFFLE, SUBSET_MODE, TEST_SIZE, SHOW_PLOTS)
+  data_loader.py     caricamento, filtro TCP/UDP/ICMP, blocchi, split train/test
+  features.py        % TCP/UDP/ICMP per blocco + etichetta del blocco
+  optimizer.py       soglia per protocollo (punto a z-score uguale tra le due classi) e direzione
+  classifiers.py     classificatori a soglia singola e multi-soglia (OR / AND)
+  metrics.py         TP/TN/FP/FN, Precision, Recall, FPR, F1, Accuracy, dettaglio per categoria
+dataset_analisys/    script esplorativi usati durante l'analisi dei dataset
+data/                CSV dei dataset (non versionati)
+```
+
+## Pipeline
+1. Caricamento del dataset attivo, filtro TCP/UDP/ICMP e mappatura in Benevolent/Malevolent.
+2. Creazione di blocchi da `SUBSET_SIZE` pacchetti (`SUBSET_MODE = 'pure'` o `'mixed'`).
+3. Split stratificato train/test dei blocchi (`TEST_SIZE`, default 30%).
+4. Calcolo delle soglie **solo sul train**.
+5. Valutazione sul test e confronto tra Solo TCP, Solo UDP, Solo ICMP, Multi (OR) e Multi (AND).
+
 ## How to run
-The dataset isn't meant to be versioned so the .csv file is contained in the .gitignore.
-To run the code just add train_test_network.csv file in the data directory
+The dataset isn't meant to be versioned so the .csv files are listed in the .gitignore.
+Put the CSV files (e.g. `Train_Test_Network.csv` for ToN_IoT) in the `data/` directory, choose
+`ACTIVE_PROFILE` in `src/config.py`, then run:
+
+```
+pip install -r requirements.txt
+python src/main.py
+```
