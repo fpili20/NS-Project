@@ -16,8 +16,8 @@ def plot_gaussian_intersection(benign_vals, malicious_vals, mu_b, sig_b, mu_m, s
     p_benign = (1 / (sig_b * np.sqrt(2 * np.pi))) * np.exp(-((x - mu_b) ** 2) / (2 * sig_b ** 2))
     p_malicious = (1 / (sig_m * np.sqrt(2 * np.pi))) * np.exp(-((x - mu_m) ** 2) / (2 * sig_m ** 2))
 
-    plt.plot(x, p_benign, color='darkblue', linewidth=2, label=f'Gaussian Benevolent ($\mu$={mu_b:.2f})')
-    plt.plot(x, p_malicious, color='darkred', linewidth=2, label=f'Gaussian Malevolent ($\mu$={mu_m:.2f})')
+    plt.plot(x, p_benign, color='darkblue', linewidth=2, label=rf'Gaussian Benevolent ($\mu$={mu_b:.2f})')
+    plt.plot(x, p_malicious, color='darkred', linewidth=2, label=rf'Gaussian Malevolent ($\mu$={mu_m:.2f})')
 
     # Linea della Soglia Ottimale
     plt.axvline(optimal_threshold, color='green', linestyle='--', linewidth=2.5,
