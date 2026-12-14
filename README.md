@@ -31,6 +31,7 @@ src/                 pipeline principale (eseguire main.py)
   classifiers.py     classificatori a soglia singola e multi-soglia (OR / AND)
   metrics.py         TP/TN/FP/FN, Precision, Recall, FPR, F1, Accuracy, dettaglio per categoria
   experiments.py     tutti gli esperimenti della relazione (figure, tabelle, results/results.json)
+  report_figures.py  figure e tabelle di sintesi della relazione, ricavate solo da results/results.json
 report/              relazione LaTeX (IEEEtran): main.tex, figures/, tables/, main.pdf
 results/             risultati numerici degli esperimenti
 dataset_analisys/    script esplorativi usati durante l'analisi dei dataset
@@ -60,5 +61,6 @@ Gli esperimenti richiedono `data/Train_Test_Network.csv` (ToN_IoT) e i due CSV p
 
 ```
 python src/experiments.py
+python src/report_figures.py
 cd report && latexmk -pdf main.tex
 ```
