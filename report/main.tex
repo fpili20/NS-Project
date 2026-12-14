@@ -5,617 +5,469 @@
 \usepackage{amsmath,amssymb,amsfonts}
 \usepackage{graphicx}
 \usepackage{booktabs}
-\usepackage{multirow}
 \usepackage{xcolor}
 \usepackage{url}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
 \usepackage[hidelinks]{hyperref}
 
 \graphicspath{{figures/}}
 \makeatletter\newcommand{\tab}[1]{\@@input tables/#1.tex }\makeatother
+\newcommand{\RQ}[1]{\textbf{RQ#1}}
 
 \begin{document}
 
-\title{Multi-Threshold Network Traffic Classification of IoT Traffic Based on Transport Protocol Distributions:
-Strengths, Limits and the Role of Data Shuffling}
+\title{How Far Can Protocol Shares Go?\\ A Multi-Threshold Detector for IoT Traffic\\ and a Stress Test of Its
+Evaluation%
+\thanks{Project work for the Network Security course, M.Sc. programme, University of Cagliari, academic year
+2025/2026.}}
 
 \author{
-\IEEEauthorblockN{Federico Pili}
-\IEEEauthorblockA{\textit{Network Security Project -- Academic Year 2025/2026}\\
-University of Cagliari\\
-Cagliari, Italy}
-\and
-\IEEEauthorblockN{Emanuele Arzedi}
-\IEEEauthorblockA{\textit{Network Security Project -- Academic Year 2025/2026}\\
-University of Cagliari\\
-Cagliari, Italy}
+\IEEEauthorblockN{Federico Pili and Emanuele Arzedi}
+\IEEEauthorblockA{Department of Electrical and Electronic Engineering (DIEE), University of Cagliari, Italy}
 }
 
 \maketitle
 
 \begin{abstract}
-This work extends the low-complexity Network Traffic Classifier (NTC) introduced in the course laboratory, which
-labels a block of traffic records as malicious when its share of TCP records exceeds a threshold. We generalise it
-to a multi-threshold classifier that jointly uses the shares of TCP, UDP and ICMP records, learn the thresholds
-automatically from the class statistics, and evaluate seven combination rules on the ToN\_IoT dataset with a
-stratified train/test split repeated over ten seeds. Under the laboratory protocol (global shuffling and
-single-class blocks of 500 records) the single TCP or UDP threshold already reaches an F1-score of $1.000$ and the
-multi-threshold rules cannot improve on it, while an OR combination that includes the weak ICMP feature raises the
-False Positive Rate (FPR) up to $0.83$ on small blocks. A deeper analysis shows that this near-perfect result
-largely reflects the evaluation protocol: one-sided thresholds miss $85\%$ of DDoS blocks, need more than $65\%$ of
-malicious records in a block to raise an alarm, and on chronologically ordered traffic, where the benign profile is
-ten times more variable, the FPR rises to $7\%$. On UNSW-NB15 the one-sided rules miss whole attack categories
-because attacks with opposite protocol signatures are merged into one class. A two-sided rule based only on the
-benign profile ($3\sigma$ band) solves both problems on shuffled data, but it breaks down when the benign traffic
-itself changes over time.
+In the course laboratory a block of IoT traffic is called malicious when the fraction of its TCP records exceeds a
+hand-picked value. We turn this one-line detector into a family of rules over the TCP, UDP and ICMP fractions,
+learn every threshold and its direction from training data, and then ask four questions: whether extra protocols
+help, how small a block can be, which attacks slip through, and whether the evaluation used in the laboratory can be
+trusted. On ToN\_IoT, with globally shuffled single-class blocks, TCP alone is already perfect (F1 $=1.000$ at 500
+records) and the extra protocols can only hurt: an OR rule driven by the noisy ICMP fraction reaches a false
+positive rate of $0.83$ on 10-record blocks. The perfect score, however, does not survive a change of evaluation.
+DDoS blocks are missed in $85\%$ of cases, a block must be roughly two-thirds malicious before an alarm is raised,
+and when the traffic is kept in time order the false positive rate grows to about $7\%$. On UNSW-NB15 four attack
+categories are never detected and the thresholds learned on ToN\_IoT do not transfer. A two-sided $3\sigma$ band
+around the benign profile fixes the missed categories and the dilution problem, but only as long as the benign
+traffic does not drift.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Network traffic classification, IoT, intrusion detection, threshold classifier, ToN\_IoT, UNSW-NB15
+IoT security, anomaly detection, traffic classification, threshold rules, evaluation bias, ToN\_IoT, UNSW-NB15
 \end{IEEEkeywords}
 
-% =====================================================================================================
+%======================================================================================================
 \section{Introduction}
-% =====================================================================================================
-\subsection{Context and Objectives}
-Network Traffic Classifiers (NTCs) inspect, analyse and categorise the traffic that flows through a network. They
-are used to optimise network performance, to enforce Quality of Service and, in the security domain, to detect
-malicious activity~\cite{lab}. In an IoT scenario the NTC typically runs on a gateway between the device network and
-the edge or cloud. This favours classifiers with very low computational cost, which can work on aggregate statistics
-of the traffic without inspecting the payload, which is often encrypted or unavailable anyway.
+%======================================================================================================
+An IoT gateway sits between many cheap devices and the rest of the network. It is an attractive place to look for
+attacks, but it has little memory and CPU to spare, and much of the traffic it forwards is encrypted. A detector
+that runs there should therefore look at coarse, cheap statistics rather than at payloads. The second laboratory of
+the Network Security course~\cite{lab} gives the simplest possible example: cut the records of the ToN\_IoT
+dataset~\cite{toniot} into blocks, count how many records in each block are TCP, and raise an alarm when the count
+is above a threshold read off a plot.
 
-The laboratory of the course~\cite{lab} built such a classifier step by step on the ToN\_IoT
-dataset~\cite{toniot}. The traffic is first divided into a benign and a malicious macro-class. It is then cut into
-blocks of consecutive records, and the percentage of TCP records is computed for each block. Finally a block is
-labelled \emph{Malevolent} when this percentage exceeds a manually chosen threshold.
-
-The goal of this project is to turn that example into a complete and critically evaluated classifier. Our
-objectives are:
+We started from that example and tried to answer a practical question: \emph{if a gateway could only count
+transport protocols, how good a detector could it build, and how would we know?} The second half of the question
+turned out to matter as much as the first. We organise the work around four research questions:
 \begin{itemize}
-\item to use the concurrent distribution of the three transport protocols available in the dataset (TCP, UDP and
-ICMP) instead of TCP alone, and to design \emph{multi-threshold} decision rules that combine them;
-\item to replace the manual threshold with thresholds learned automatically from the class statistics, and to
-compare different learning criteria;
-\item to validate the classifier with a proper train/test split and the full set of metrics studied in the course:
-Accuracy, Precision, Recall (TPR), False Positive Rate and F1-score;
-\item to understand \emph{when} and \emph{why} this low-complexity approach works, by varying the block size, the
-attack type, the share of malicious traffic inside a block, the ordering of the records and the dataset.
+\item[\RQ{1}] Does looking at UDP and ICMP in addition to TCP, through rules that combine several thresholds, give
+a better detector than the single TCP threshold?
+\item[\RQ{2}] How many records does the detector need before it can decide, i.e.\ how small can a block be?
+\item[\RQ{3}] Which attacks does it miss, and how much malicious traffic must a block contain before it is
+flagged?
+\item[\RQ{4}] Is the near-perfect score obtained with the laboratory protocol representative of traffic in time
+order, of a split in time, and of a different network?
 \end{itemize}
 
-\subsection{Contributions}
-The main findings of the study are the following:
-\begin{enumerate}
-\item With shuffled, single-class blocks of 500 records a single TCP (or UDP) threshold already separates the two
-classes perfectly. The multi-threshold OR rule only adds false positives, because ICMP is a weak and noisy
-feature, and the AND rule is limited by its weakest member.
-\item The near-perfect score is partly an artefact of the evaluation protocol. Global shuffling makes every block a
-random sample of its class and shrinks the benign standard deviation from $0.22$ to $0.02$, whereas chronologically
-ordered traffic produces a FPR of about $7\%$.
-\item One-sided thresholds learned on the macro-classes are blind to attacks whose protocol mix lies on the
-``wrong'' side of the threshold, such as DDoS in ToN\_IoT or Exploits in UNSW-NB15. A two-sided band around the
-benign profile detects them and lowers the minimum malicious share needed for an alarm from about $65\%$ to about
-$15$--$20\%$.
-\item Thresholds do not transfer across datasets: the benign protocol mix of the two datasets differs, and the rules
-learned on ToN\_IoT fail completely on UNSW-NB15.
-\end{enumerate}
-The source code (Python, pandas, NumPy and Matplotlib) and the scripts that regenerate every figure and table of
-this report are available in the project repository~\cite{repo}.
+To answer them we rewrote the laboratory code as a small Python package~\cite{repo} that learns thresholds and
+their direction automatically, evaluates nine decision rules on held-out blocks over ten random seeds, and
+regenerates every figure and table of this report from the raw CSV files.
 
-% =====================================================================================================
-\section{Dataset and Preliminary Analysis}
-% =====================================================================================================
-\subsection{The ToN\_IoT Network Dataset}
-The reference dataset is the network partition of ToN\_IoT (\texttt{Train\_Test\_Network.csv})~\cite{toniot}. It
-contains heterogeneous traffic collected in a realistic IoT/IIoT testbed. Each of its $461{,}043$ records has 45
-fields: connection information (timestamps, addresses, ports, protocol, state), volume statistics (packets and
-bytes per direction) and application-layer information about DNS, SSL and HTTP. The field \texttt{type} gives the
-ground truth: \emph{normal} or one of nine attack types (backdoor, DDoS, DoS, injection, man-in-the-middle,
-password cracking, ransomware, scanning and XSS). As in the laboratory, these are mapped to two macro-classes,
-\emph{Benevolent} ($300{,}000$ records, $65.1\%$) and \emph{Malevolent} ($161{,}043$ records, $34.9\%$).
+The rest of the paper is organised as follows. Section~\ref{sec:detector} describes the detector, and
+Section~\ref{sec:setup} the data and the evaluation protocol. Sections~\ref{sec:rq1}--\ref{sec:rq4} answer the four
+questions in order. Section~\ref{sec:threats} lists the limits of our analysis, and Section~\ref{sec:concl}
+summarises the answers and the next steps.
 
-The records of ToN\_IoT are produced by the Zeek monitor and summarise a connection, not a single packet. Following
-the laboratory terminology we keep calling the unit ``packet'' or ``record'' interchangeably. All features used in
-this work, however, are shares of \emph{records} per protocol, which does not change the method.
+%======================================================================================================
+\section{The Detector}\label{sec:detector}
+%======================================================================================================
+Fig.~\ref{fig:pipeline} summarises the processing chain. The only field of each record that the detector reads is
+the transport protocol; the traffic label is used only to train the thresholds and to score the output.
 
-Table~\ref{tab:dataset} shows the protocol distribution of every traffic type, obtained with a \texttt{groupby} on
-\texttt{type} and \texttt{proto}. Benign traffic is dominated by UDP ($54.2\%$, mostly DNS) and TCP ($43.8\%$),
-with a small but non-negligible ICMP component ($1.9\%$). Almost all attacks are instead carried over TCP: backdoor,
-injection, password, ransomware, scanning and XSS are all above $93\%$ TCP. Two categories stand out. DDoS has a
-large UDP component ($26.4\%$), and man-in-the-middle has a protocol mix almost identical to normal traffic and
-contains only $1{,}043$ records. These two exceptions will explain most of the errors in Section~\ref{sec:results}.
-
-\begin{table}[t]
+\begin{figure}[!t]
 \centering
-\caption{ToN\_IoT network records per traffic type and share of each transport protocol (\%).}
-\label{tab:dataset}
-\begin{tabular}{lrrrr}
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum width=1.9cm, minimum height=0.7cm, inner sep=2pt},
+  lab/.style={font=\scriptsize, align=center},
+  >={Stealth[length=4pt]}, node distance=0.4cm and 0.35cm]
+\node[box] (rec) {Zeek connection\\records};
+\node[box, right=of rec] (blk) {Blocks of\\$B$ records};
+\node[box, right=of blk] (feat) {Protocol fractions\\$(x_T, x_U, x_I)$};
+\node[box, below=of feat, fill=black!6] (rule) {Per-protocol tests\\$x_p\ d_p\ T_p$};
+\node[box, left=of rule, fill=black!6] (comb) {Combination\\rule};
+\node[box, left=of comb] (out) {Alarm /\\no alarm};
+\node[box, dashed, above=0.3cm of feat] (learn) {Training blocks: $\mu$, $\sigma$ per class};
+\draw[->] (rec) -- (blk);
+\draw[->] (blk) -- (feat);
+\draw[->] (feat) -- (rule);
+\draw[->] (rule) -- (comb);
+\draw[->] (comb) -- (out);
+\draw[->, dashed] (learn.east) -- ++(0.25,0) |- node[lab, pos=0.25, right] {$T_p, d_p$} (rule.east);
+\end{tikzpicture}
+\caption{Processing chain of the detector. Shaded boxes are the only parts that change between the nine rules; the
+dashed path is used only during training.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Features}
+The records are grouped into non-overlapping blocks of $B$ consecutive records (a trailing incomplete block is
+dropped). For a block $b$ and a protocol $p\in\{T,U,I\}$ (TCP, UDP, ICMP) the feature is the fraction
+\begin{equation}
+x_p(b) = \frac{1}{B}\,\bigl|\{\,r\in b:\ \mathrm{proto}(r)=p\,\}\bigr| .
+\end{equation}
+ToN\_IoT contains only these three protocols, so $x_T+x_U+x_I=1$ and every block is a point of a two-dimensional
+simplex. This simple observation already limits what a multi-threshold rule can gain: once $x_T$ and $x_I$ are
+known, $x_U$ carries no new information. A block receives the ground-truth label of the majority of its records.
+
+\subsection{Learning a threshold}
+For every protocol we fit the mean and standard deviation of $x_p$ over the benign training blocks
+($\mu_B,\sigma_B$) and over the malicious ones ($\mu_M,\sigma_M$). The direction $d_p$ of the test is ``$>$'' when
+$\mu_M>\mu_B$ and ``$<$'' otherwise, so the same code learns ``too much TCP'' and ``too little UDP''. For the value
+$T_p$ we tried three criteria:
+\begin{itemize}
+\item \emph{Equal z-score}, our default: the point that is the same number of standard deviations away from both
+means, $T_p=(\mu_B\sigma_M+\mu_M\sigma_B)/(\sigma_B+\sigma_M)$.
+\item \emph{Gaussian crossing}: the point between the two means where the densities $\mathcal{N}(\mu_B,\sigma_B^2)$
+and $\mathcal{N}(\mu_M,\sigma_M^2)$ are equal, found as the root of
+\begin{equation}
+\frac{(x-\mu_M)^2}{2\sigma_M^2}-\frac{(x-\mu_B)^2}{2\sigma_B^2} = \ln\frac{\sigma_B}{\sigma_M}.
+\end{equation}
+It is the minimum-error threshold for equal priors when both classes are Gaussian, and it reduces to the equal
+z-score point only when $\sigma_B=\sigma_M$.
+\item \emph{Youden}: the candidate (midpoint between consecutive observed values) that maximises
+$\mathrm{TPR}-\mathrm{FPR}$ on the training blocks~\cite{youden}. It assumes nothing about the distributions.
+\end{itemize}
+
+\subsection{Combination rules}
+Let $R_p(b)$ be true when block $b$ passes the test $x_p\ d_p\ T_p$. Table~\ref{tab:rules} lists the nine rules we
+compare. The first three are the laboratory detector and its two single-protocol variants; the next four combine
+the learned tests; the last two do not use the malicious class at all and flag any block that is far from the
+benign profile, in either direction.
+
+\begin{table}[!t]
+\centering
+\caption{The nine decision rules. ``Benign only'' marks rules that never look at the malicious training blocks.}
+\label{tab:rules}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lll}
 \toprule
-Type & Records & TCP & UDP & ICMP \\
+Rule & Alarm when & Benign only \\
 \midrule
-\tab{dataset_ton}
+TCP / UDP / ICMP only & $R_T$ / $R_U$ / $R_I$ & no \\
+Multi (OR) & $R_T \lor R_U \lor R_I$ & no \\
+Multi (AND) & $R_T \land R_U \land R_I$ & no \\
+Multi (2-of-3) & at least two of $R_T,R_U,R_I$ & no \\
+TCP $\wedge$ UDP & $x_T>T_1 \land x_U<T_2$ & no \\
+Band TCP & $|x_T-\mu_B|>3\sigma_B$ & yes \\
+Band multi & $\exists p:\ |x_p-\mu_B|>3\sigma_B$ & yes \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\subsection{Data Preparation}
-The data preparation step (STEP 1 of the laboratory) consists of:
-\begin{enumerate}
-\item loading the CSV file with pandas and keeping only the \texttt{proto} and \texttt{type} fields;
-\item normalising the protocol names and discarding the records whose protocol is not TCP, UDP or ICMP (none in
-ToN\_IoT);
-\item mapping the ten traffic types to the two macro-classes, while keeping the original type for the per-attack
-analysis;
-\item shuffling the rows globally with a fixed seed.
-\end{enumerate}
+%======================================================================================================
+\section{Data and Evaluation Protocol}\label{sec:setup}
+%======================================================================================================
+\subsection{Datasets}
+Our main dataset is the network part of ToN\_IoT (\texttt{Train\_Test\_Network.csv}), collected on an IoT/IIoT
+testbed and labelled with the traffic \texttt{type}~\cite{toniot}. It has $461{,}043$ records: $300{,}000$
+\emph{normal} ones and $161{,}043$ attacks of nine types. Each record is a Zeek connection log entry rather than a
+packet, but since we only count records per protocol this makes no difference to the method.
 
-Fig.~\ref{fig:shuffling} reproduces the shuffling experiment of the laboratory with blocks of 1000 records. In the
-original file order (Fig.~\ref{fig:shuffling}a) the TCP share of the benign blocks drifts from about $3\%$ to almost $100\%$,
-because the records are stored in temporal order and the benign activity of the testbed changes over the 27 days of
-the capture. After shuffling (Fig.~\ref{fig:shuffling}b) every block becomes a random sample of its class. The two
-classes collapse onto two narrow horizontal bands, at about $44\%$ and $93\%$ TCP, and a threshold between them is
-evident. Shuffling is therefore what makes the simple NTC work so well. Section~\ref{sec:mixed} shows that it is
-also what makes its evaluation optimistic.
+Fig.~\ref{fig:protomix} shows why counting protocols can work at all. Normal traffic is mostly UDP ($54\%$, largely
+DNS), with $44\%$ TCP and a small ICMP tail ($1.9\%$); seven attack types are at least $93\%$ TCP. The two
+exceptions drive most of the results that follow: DDoS still contains about a quarter of UDP, and
+man-in-the-middle (only $1{,}043$ records) looks almost exactly like normal traffic.
 
-\begin{figure*}[t]
+\begin{figure}[!t]
 \centering
-\includegraphics[width=0.92\textwidth]{shuffling}
-\caption{TCP share of benign and malicious blocks of 1000 records, (a) in the original order of the file and (b)
-after global shuffling.}
-\label{fig:shuffling}
-\end{figure*}
+\includegraphics[width=\columnwidth]{protocol_mix}
+\caption{Protocol composition of every traffic type in ToN\_IoT, with the number of records in brackets. The
+attack types are sorted by TCP fraction.}
+\label{fig:protomix}
+\end{figure}
 
-% =====================================================================================================
-\section{Classification Methodology}
-% =====================================================================================================
-\subsection{System Architecture}
-The classifier follows the three-step architecture of the laboratory (data management, data analysis and
-statistical computation, threshold-based classification). It is implemented as a modular Python package in which
-every module has a single responsibility:
-\texttt{config} (dataset profile and parameters), \texttt{data\_loader} (loading, cleaning, blocks and split),
-\texttt{features} (protocol shares), \texttt{optimizer} (threshold learning), \texttt{classifiers} (decision
-rules) and \texttt{metrics} (evaluation). A separate script, \texttt{experiments}, runs all the analyses of this
-report. The whole pipeline uses only pandas~\cite{pandas}, NumPy~\cite{numpy} and Matplotlib, and it processes the full dataset in a few
-seconds on a laptop.
+To test whether the conclusions depend on the network, we also use UNSW-NB15~\cite{unsw} (the official training and
+testing files merged, $215{,}757$ TCP/UDP/ICMP records, nine attack categories). Here normal traffic is about $75\%$
+TCP, and ICMP is practically absent (15 records).
 
-\subsection{Block Construction and Feature Extraction}
-The traffic is divided into non-overlapping blocks of $B$ records; incomplete blocks are discarded. For each block
-$b$ three features are computed (T, U and I stand for TCP, UDP and ICMP):
-\begin{equation}
-x_p(b) = \frac{|\{r \in b : \mathrm{proto}(r) = p\}|}{B},\quad p \in \{\mathrm{T},\mathrm{U},\mathrm{I}\},
-\end{equation}
-Since every record belongs to one of the three protocols, $x_{\mathrm{TCP}} + x_{\mathrm{UDP}} +
-x_{\mathrm{ICMP}} = 1$. The three features are therefore linearly dependent, and the information really available
-to the classifier is two-dimensional. The label of a block is the majority macro-class of its records.
+\subsection{Protocol and metrics}
+In the laboratory the threshold was read from the same blocks it was then tested on~\cite{lab}. We instead split
+the blocks $70/30$ into training and test sets, stratified by class, learn all parameters on the training part and
+report test results. Each run is repeated for seeds $0,\dots,9$ (the seed drives the shuffle and the split), and
+we give mean and standard deviation. With the malicious class as positive we report Precision, Recall
+(TPR $=TP/(TP+FN)$), FPR $=FP/(FP+TN)$, F1 and Accuracy. We give the most weight to the FPR, since in an operational
+setting each false positive is an alert someone must dismiss.
 
-Two block construction modes are used. In the \emph{pure} mode, which is the protocol of the laboratory, the
-shuffled records of each class are cut into blocks separately, so every block contains a single class. In the
-\emph{mixed} mode the records are cut in their (chronological) order, without separating the classes, which is what
-a gateway would observe. Unless stated otherwise $B = 500$ and the pure mode is used, which gives 922 blocks (600
-benign and 322 malicious).
+The baseline setting, which we call \emph{lab protocol}, reproduces the laboratory: records are shuffled globally,
+then each class is cut into its own blocks of $B=500$ (922 blocks: 600 benign, 322 malicious; 277 in the test
+set). Section~\ref{sec:rq4} relaxes it in three directions: blocks cut in time order, a train/test split in time,
+and a different dataset.
 
-\subsection{Automatic Threshold Learning}
-For each protocol $p$ the classifier learns a threshold $T_p$ and a direction $d_p \in \{>,<\}$ from the training
-blocks. Let $\mu_B, \sigma_B$ and $\mu_M, \sigma_M$ be the mean and standard deviation of $x_p$ over the benign and
-malicious training blocks. The direction is $d_p$ = ``$>$'' if $\mu_M > \mu_B$ and ``$<$'' otherwise. This allows
-the same code to learn ``TCP share above $T$'' and ``UDP share below $T$'' without manual intervention. We compare
-three criteria for $T_p$:
+%======================================================================================================
+\section{RQ1: Do More Protocols Help?}\label{sec:rq1}
+%======================================================================================================
+Before comparing rules it is worth asking how good each feature is on its own. Table~\ref{tab:features} gives the
+class statistics and the learned thresholds for one run, together with the area under the ROC curve on the test
+blocks. TCP and UDP behave like mirror images: the two classes are more than 20 benign standard deviations apart,
+the AUC is $1.00$ for 25-record blocks and still $0.96$--$0.97$ for 5-record blocks, and all three criteria place
+the threshold in the empty gap between the classes. ICMP is a different kind of feature. Its benign values are
+discrete (one ICMP record shifts the fraction of a 500-record block by $0.002$), the malicious ones pile up at zero,
+the means are only three benign standard deviations apart, and the AUC drops to $0.68$ and $0.54$.
+Fig.~\ref{fig:distr} makes the same point graphically.
 
-\textbf{Equal z-score (default).} $T_p$ is the point at the same normalised distance from the two means,
-\begin{equation}
-\frac{T_p - \mu_B}{\sigma_B} = \frac{\mu_M - T_p}{\sigma_M} \;\Rightarrow\;
-T_p = \frac{\mu_B \sigma_M + \mu_M \sigma_B}{\sigma_B + \sigma_M}.
-\end{equation}
-It has a closed form and is robust, but it coincides with the intersection of the two Gaussian densities only when
-$\sigma_B = \sigma_M$.
-
-\textbf{Exact Gaussian intersection.} Each class is modelled as $\mathcal{N}(\mu,\sigma^2)$, and $T_p$ is the root
-between the two means of $\mathcal{N}(x;\mu_B,\sigma_B^2) = \mathcal{N}(x;\mu_M,\sigma_M^2)$. Taking logarithms gives
-the quadratic equation $a x^2 + b x + c = 0$ with
-\begin{equation}
-a = \tfrac{1}{2\sigma_B^2} - \tfrac{1}{2\sigma_M^2},\;
-b = \tfrac{\mu_M}{\sigma_M^2} - \tfrac{\mu_B}{\sigma_B^2},\;
-c = \tfrac{\mu_B^2}{2\sigma_B^2} - \tfrac{\mu_M^2}{2\sigma_M^2} + \ln\tfrac{\sigma_B}{\sigma_M}.
-\end{equation}
-This is the minimum-error (Bayes) threshold for equal priors under the Gaussian assumption.
-
-\textbf{Youden index (ROC-optimal).} $T_p$ is chosen empirically among the midpoints of the observed values to
-maximise $J = \mathrm{TPR} - \mathrm{FPR}$ on the training set~\cite{youden}. It makes no distributional
-assumption.
-
-\subsection{Decision Rules}
-Each learned rule $R_p(b) = [x_p(b)\; d_p\; T_p]$ flags a block as suspicious with respect to protocol $p$. We
-compare the following classifiers:
-\begin{itemize}
-\item \textbf{Single threshold}: TCP only, UDP only, ICMP only (the laboratory baseline and its two variants).
-\item \textbf{Multi (OR)}: $R_{\mathrm{TCP}} \lor R_{\mathrm{UDP}} \lor R_{\mathrm{ICMP}}$. A block is malicious if
-\emph{any} protocol is anomalous, which maximises recall.
-\item \textbf{Multi (AND)}: $R_{\mathrm{TCP}} \land R_{\mathrm{UDP}} \land R_{\mathrm{ICMP}}$. All protocols must be
-anomalous, which minimises false positives.
-\item \textbf{Multi (2-of-3)}: majority vote of the three rules.
-\item \textbf{TCP $\wedge$ UDP}: the compound rule $x_{\mathrm{TCP}} > T_1 \land x_{\mathrm{UDP}} < T_2$ proposed in
-the project specification.
-\item \textbf{Band ($3\sigma$)}: a two-sided rule that uses only the benign profile. A block is malicious if
-$|x_p - \mu_B| > 3\sigma_B$, for TCP only or for any of the three protocols (``Band multi''). Unlike the previous
-rules it does not assume on which side of the benign profile the attacks lie, so it behaves as an anomaly detector.
-\end{itemize}
-
-\subsection{Evaluation Protocol and Metrics}
-The laboratory validated the NTC on the same data used to choose the threshold~\cite{lab}. To obtain an unbiased
-estimate we split the blocks into a training set ($70\%$) and a test set ($30\%$), stratified by class. Thresholds
-are learned on the training set only, and all metrics are computed on the test set. Every experiment is repeated
-with ten seeds (the seed controls both the shuffling and the split), and we report mean $\pm$ standard deviation.
-
-Taking \emph{Malevolent} as the positive class, the confusion matrix of the blocks gives TP, TN, FP and FN, from
-which:
-\begin{gather}
-\mathrm{Acc} = \frac{TP+TN}{TP+TN+FP+FN}, \quad \mathrm{Prec} = \frac{TP}{TP+FP}, \\
-\mathrm{Rec} = \mathrm{TPR} = \frac{TP}{TP+FN}, \quad \mathrm{FPR} = \frac{FP}{FP+TN}, \\
-F_1 = 2\,\frac{\mathrm{Prec}\cdot\mathrm{Rec}}{\mathrm{Prec}+\mathrm{Rec}}.
-\end{gather}
-In a security context the FPR is the metric most directly tied to operational cost, because every false positive is
-an alert that an analyst must discard. Recall measures the share of malicious blocks that are actually caught.
-
-% =====================================================================================================
-\section{Experimental Results}\label{sec:results}
-% =====================================================================================================
-\subsection{Learned Thresholds}
-Table~\ref{tab:thresholds} reports the class statistics and the thresholds learned on the training blocks of one
-run ($B=500$, seed 42), and Fig.~\ref{fig:distributions} shows the corresponding distributions. The direction is
-learned correctly: malicious blocks have \emph{more} TCP ($0.934$ vs.\ $0.438$) and \emph{less} UDP and ICMP. For
-TCP and UDP the two classes are separated by more than 20 standard deviations, so the three criteria produce
-practically equivalent thresholds ($0.773$ vs.\ $0.772$ for TCP). Youden's criterion places the threshold closer to
-the benign class ($0.707$), because on the training set any value inside the empty gap gives the same $J$. ICMP is
-different. Its benign distribution is wide and discrete (at $B=500$ one ICMP record moves the share by $0.002$),
-the malicious distribution is concentrated near zero, and the two overlap. ICMP is therefore the only weak
-feature.
-
-\begin{table}[t]
+\begin{table*}[!t]
 \centering
-\caption{Class statistics of the block features and learned thresholds ($B=500$, training set, seed 42).}
-\label{tab:thresholds}
-\setlength{\tabcolsep}{3pt}
-\begin{tabular}{lcccccccc}
+\caption{Per-protocol feature quality on ToN\_IoT. Class statistics and thresholds come from the training blocks of
+seed 42 ($B=500$); the separation is $|\mu_M-\mu_B|/\sigma_B$; AUCs are computed on the test blocks for two block
+sizes.}
+\label{tab:features}
+\begin{tabular}{lccccccccc}
 \toprule
-& \multicolumn{2}{c}{Benevolent} & \multicolumn{2}{c}{Malevolent} & & \multicolumn{3}{c}{Threshold $T_p$} \\
-\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){7-9}
-Proto & $\mu_B$ & $\sigma_B$ & $\mu_M$ & $\sigma_M$ & $d_p$ & z-score & Gauss & Youden \\
+& Benign & Malicious & & & \multicolumn{3}{c}{Threshold $T_p$} & \multicolumn{2}{c}{ROC AUC} \\
+\cmidrule(lr){6-8}\cmidrule(lr){9-10}
+Protocol & $\mu_B\pm\sigma_B$ & $\mu_M\pm\sigma_M$ & Separation & $d_p$ & Equal z & Gaussian & Youden & $B=25$ &
+$B=5$ \\
 \midrule
-\tab{thresholds}
+\tab{feature_quality}
 \bottomrule
 \end{tabular}
-\end{table}
+\end{table*}
 
-\begin{figure*}[t]
+\begin{figure*}[!t]
 \centering
 \includegraphics[width=0.92\textwidth]{distributions}
-\caption{Distribution of the protocol shares of benign and malicious training blocks ($B=500$) with the fitted
-Gaussian densities, the equal z-score threshold and the exact Gaussian intersection.}
-\label{fig:distributions}
+\caption{Histograms of the three protocol fractions for benign and malicious training blocks ($B=500$), with the
+fitted normal densities and the equal z-score and Gaussian-crossing thresholds.}
+\label{fig:distr}
 \end{figure*}
 
-\subsection{Single vs.\ Multi-Threshold Classification}
-Table~\ref{tab:main} compares the nine classifiers under the laboratory protocol (pure blocks, $B=500$, ten seeds,
-277 test blocks per run). The single TCP threshold of the laboratory already reaches Precision, Recall and F1 equal
-to $1.000$ with zero variance, and so do UDP, the 2-of-3 vote and the compound TCP $\wedge$ UDP rule. The
-multi-threshold rules cannot improve on a perfect single feature. They can only lose:
-\begin{itemize}
-\item \textbf{OR} inherits all the false positives of the weakest member. ICMP alone has FPR $0.008$, and so does
-the OR combination, which lowers Precision to $0.986$.
-\item \textbf{AND} inherits all its false negatives. A malicious block whose ICMP share happens to be above $T_{\mathrm{ICMP}}$
-(for example ransomware, which contains some ICMP) is missed, so Recall drops to $0.990$.
-\item \textbf{2-of-3} and \textbf{TCP $\wedge$ UDP} are robust because the two strong features outvote or exclude
-ICMP.
-\end{itemize}
-Adding a protocol is therefore not always beneficial. A combination rule is only as good as the way it handles its
-weakest feature, and the OR rule suggested by intuition (``any anomaly is suspicious'') is the worst choice when one
-of the features is noisy.
+Table~\ref{tab:pure} then compares the nine rules under the lab protocol. The answer to \RQ{1} is negative: TCP
+alone already scores $1.000$ on every metric in all ten runs, so a combination can at best tie with it. Which
+combinations tie and which lose depends on how they treat ICMP. OR fires whenever ICMP fires, so it carries over all
+of the ICMP false positives (FPR $0.008$, Precision $0.986$). AND needs ICMP to agree, so it carries over its misses,
+for example ransomware blocks that happen to contain some ICMP (Recall $0.990$). The 2-of-3 vote and the
+TCP $\wedge$ UDP rule are unaffected, because the two strong tests always outvote or bypass the weak one.
 
-\begin{table*}[t]
+\begin{table}[!t]
 \centering
-\caption{Test-set performance of single and multi-threshold classifiers on ToN\_IoT (pure blocks, $B=500$, equal
-z-score thresholds, mean $\pm$ std over 10 seeds).}
-\label{tab:main}
+\caption{Lab protocol on ToN\_IoT: test results of the nine rules ($B=500$, equal z-score thresholds, mean $\pm$ std
+over ten seeds).}
+\label{tab:pure}
+\setlength{\tabcolsep}{1.5pt}
+\scriptsize
 \begin{tabular}{lccccc}
 \toprule
-Classifier & Precision & Recall (TPR) & FPR & F1-score & Accuracy \\
+Rule & Prec. & Recall & FPR & F1 & Acc. \\
 \midrule
 \tab{main_pure}
 \bottomrule
 \end{tabular}
-\end{table*}
-
-\subsection{Threshold Criteria and ROC Analysis}
-To compare the three threshold criteria we repeated the experiment with very small blocks ($B=25$), where the
-classes start to overlap (Table~\ref{tab:methods}). The equal z-score and the exact Gaussian threshold give
-identical decisions, because the two thresholds differ by less than one record ($1/B = 0.04$). Youden's criterion
-trades a slightly higher FPR (from $0.0001$ to $0.0008$ for TCP) for a slightly higher recall, and therefore a
-marginally better F1 ($0.9987$ vs.\ $0.9974$). The choice of the criterion is thus a second-order effect compared
-with the choice of the features and of the combination rule.
-
-The ROC curves of Fig.~\ref{fig:roc} confirm the ranking of the features. TCP and UDP have AUC $\approx 1.000$
-already at $B=25$ and still $0.97$ and $0.96$ at $B=5$. ICMP has AUC $0.68$ at $B=25$ and is barely better than
-chance ($0.54$) at $B=5$.
-
-\begin{table}[t]
-\centering
-\caption{F1-score and FPR for the three threshold criteria with small blocks ($B=25$, 10 seeds).}
-\label{tab:methods}
-\setlength{\tabcolsep}{3pt}
-\begin{tabular}{lcccccc}
-\toprule
-& \multicolumn{2}{c}{Equal z-score} & \multicolumn{2}{c}{Gaussian int.} & \multicolumn{2}{c}{Youden} \\
-\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
-Classifier & F1 & FPR & F1 & FPR & F1 & FPR \\
-\midrule
-\tab{methods}
-\bottomrule
-\end{tabular}
 \end{table}
 
-\begin{figure*}[t]
-\centering
-\includegraphics[width=0.92\textwidth]{roc}
-\caption{ROC curves of the three protocol features on the test blocks (seed 42) for (a) $B=25$ and (b) $B=5$.}
-\label{fig:roc}
-\end{figure*}
+The threshold criterion matters much less than the choice of features. Even with 25-record blocks, where the
+classes begin to overlap, the equal z-score and the Gaussian crossing produce the same decisions, because their
+thresholds differ by less than one record ($1/B=0.04$). Youden moves the TCP threshold towards the benign class,
+which buys a little recall for a little FPR (from $0.0001$ to $0.0008$) and raises the TCP F1 from $0.9974$ to
+$0.9987$. We therefore keep the equal z-score, which has a closed form, for the rest of the paper.
 
-\subsection{Effect of the Block Size}
-The block size controls a trade-off between detection latency, since a decision can only be taken every $B$
-records, and statistical reliability. The standard deviation of a share over a random block scales as
-$\sqrt{x(1-x)/B}$. Fig.~\ref{fig:blocksize} and Table~\ref{tab:blocksize} show its effect. TCP alone is perfect
-from $B=50$ and still reaches F1 $0.967$ at $B=10$. The OR rule, on the contrary, collapses as $B$ decreases (FPR
-$0.15$ at $B=100$, $0.62$ at $B=25$ and $0.83$ at $B=10$). The reason is that with few records most benign blocks
-contain no ICMP at all and are flagged by the ``ICMP below $T$'' rule. The band rule is the most sensitive to very
-small blocks (F1 $0.67$ at $B=10$), because $\sigma_B$ grows and the $3\sigma$ band becomes too wide.
+%======================================================================================================
+\section{RQ2: How Small Can a Block Be?}\label{sec:rq2}
+%======================================================================================================
+A gateway can only decide once per block, so $B$ sets the detection delay. On the other hand, the fraction
+measured on a random block fluctuates with a standard deviation of about $\sqrt{x(1-x)/B}$, so small blocks are
+noisy. Fig.~\ref{fig:bsize} shows the trade-off for $B$ between 10 and 1000.
 
-\begin{figure*}[t]
+The TCP rule (and the TCP $\wedge$ UDP rule, which behaves identically) is perfect from $B=50$ upward and still
+reaches F1 $0.967$ with FPR $0.023$ at $B=10$. The rules that include ICMP degrade in very different ways. The OR
+rule collapses as blocks shrink: its FPR is $0.15$ at $B=100$, $0.62$ at $B=25$ and $0.83$ at $B=10$, because most
+small benign blocks contain no ICMP record at all and therefore satisfy ``ICMP below $T_I$''. The AND rule raises no false alarm from
+$B=25$ upward (FPR $0.022$ at $B=10$) but loses a few percent of recall at most sizes. The Band TCP rule is stable down to $B=25$
+and then drops to F1 $0.67$ at $B=10$, where $\sigma_B$ is so large that the $3\sigma$ band swallows many malicious
+blocks. In short, $B\approx50$ is enough for the TCP rule, and ICMP should be left out of any rule meant for small
+blocks.
+
+\begin{figure*}[!t]
 \centering
 \includegraphics[width=0.92\textwidth]{block_size}
-\caption{Effect of the block size on (a) F1-score and (b) FPR (pure blocks, mean $\pm$ std over 5 seeds).}
-\label{fig:blocksize}
+\caption{F1 (a) and FPR (b) as a function of the block size $B$ under the lab protocol (mean $\pm$ std over five
+seeds).}
+\label{fig:bsize}
 \end{figure*}
 
-\begin{table}[t]
+%======================================================================================================
+\section{RQ3: What Does the Detector Miss?}\label{sec:rq3}
+%======================================================================================================
+An F1 averaged over all malicious blocks says nothing about individual attacks. For a per-attack view we split the
+\emph{records} $70/30$ stratified by type, learned the thresholds on pure blocks of training records and then cut
+the test records of each type into blocks of $B=100$ (small enough to leave three blocks for man-in-the-middle).
+Fig.~\ref{fig:detmap} shows, for every type and rule, the fraction of blocks that raise an alarm. For the normal row
+this is the FPR; for all other rows it is the recall.
+
+\begin{figure*}[!t]
 \centering
-\caption{F1 / FPR as a function of the block size $B$ (5 seeds).}
-\label{tab:blocksize}
-\setlength{\tabcolsep}{2pt}
-\scriptsize
-\begin{tabular}{rccccc}
-\toprule
-$B$ & TCP only & Multi (OR) & Multi (AND) & TCP $\wedge$ UDP & Band TCP \\
-\midrule
-\tab{block_size}
-\bottomrule
-\end{tabular}
-\end{table}
+\includegraphics[width=\textwidth]{detection_map}
+\caption{Fraction of blocks flagged as malicious, per traffic type and rule ($B=100$, test records, seed 42). The
+top row of each panel is normal traffic (FPR); the number in square brackets is the mean TCP fraction of the type.
+Red values are missed attacks (below $0.5$) or false alarms. UNSW-NB15 categories with no complete test block are
+omitted.}
+\label{fig:detmap}
+\end{figure*}
 
-\subsection{Detection per Attack Type}
-Aggregate metrics hide how each attack is detected. To measure it we split the \emph{records} 70/30 stratified by
-traffic type, learned the thresholds on pure blocks of the training records, and then built single-type blocks
-from the test records. We used $B=100$, so that the small man-in-the-middle class still yields a few blocks.
-Table~\ref{tab:cat_ton} reports, for every attack type, the share of its blocks flagged as malicious (recall); for
-the normal type this share is the FPR.
+On ToN\_IoT (Fig.~\ref{fig:detmap}a) every rule catches the seven TCP-heavy types. The interesting row is DDoS.
+Its mean TCP fraction ($0.73$) is just below the TCP threshold ($\approx0.77$), so the laboratory detector misses
+$85\%$ of DDoS blocks. OR recovers them through ICMP, because DDoS has no ICMP at all, but at the price of a $13\%$
+FPR on normal traffic. The band rules catch every DDoS block with no false alarm, because $0.73$ lies about six
+benign standard deviations above the benign mean of $0.44$: what matters is not which side of the threshold an
+attack falls on, but how far it is from normal. Man-in-the-middle is the opposite case. Its protocol mix is the same
+as normal traffic, and only Band multi flags two of the three blocks thanks to a slightly higher ICMP share; this is
+a limit of the features, not of the rules.
 
-\begin{table*}[t]
-\centering
-\caption{Share of blocks flagged as malicious per traffic type on ToN\_IoT ($B=100$, test records). For
-\textit{normal} it is the FPR, for the attacks it is the recall.}
-\label{tab:cat_ton}
-\begin{tabular}{lccccccccc}
-\toprule
-Type & Blocks & mean TCP share & TCP only & ICMP only & Multi (OR) & Multi (AND) & Band TCP & Band multi \\
-\midrule
-\tab{cat_ton}
-\bottomrule
-\end{tabular}
-\end{table*}
+UNSW-NB15 (Fig.~\ref{fig:detmap}b) makes the same problem far worse. Here the malicious class is dominated by the
+UDP-based \emph{Generic} category, so the learned rule becomes ``TCP fraction \emph{below} $0.63$''. Every attack
+that is \emph{more} TCP-heavy than normal traffic (Analysis, Backdoor, DoS, Exploits) is therefore never detected
+by a one-sided rule, even though the aggregate F1 is perfect (Section~\ref{sec:rq4}). The band rules detect all
+Exploits, Analysis and Backdoor blocks and $83\%$ of Reconnaissance at an FPR of $0.01$--$0.02$; Fuzzers, whose TCP
+fraction ($0.72$) is close to normal, remain invisible to every rule.
 
-Seven attack types are detected perfectly by every rule, because their TCP share is above $0.92$. Two cases are
-instructive:
-\begin{itemize}
-\item \textbf{DDoS} has a mean TCP share of $0.73$, just below the TCP threshold (about $0.77$), so the laboratory
-classifier misses $85\%$ of DDoS blocks. The OR rule recovers them through ICMP, because DDoS contains no ICMP while
-normal traffic does, but it pays a $13\%$ FPR. The two-sided band detects all of them with FPR $0$, because
-$0.73$ is about six benign standard deviations away from $0.44$. This is the clearest case where using
-the benign profile is better than placing a threshold between the class means.
-\item \textbf{Man-in-the-middle} has a protocol mix indistinguishable from normal traffic (TCP $0.41$). No rule
-based on protocol shares can detect it, except partially through its slightly higher ICMP share. It is a limit of
-the feature space, not of the decision rule.
-\end{itemize}
-
-\subsection{Partially Malicious Blocks}
-Pure blocks are an idealisation: on a real link a block contains a mixture of benign and malicious records. We
-therefore generated test blocks of $B=500$ records with a controlled share $\rho$ of malicious records (drawn from
-the test records of both classes), and measured the share of blocks flagged as malicious
-(Fig.~\ref{fig:contamination}). With thresholds placed between the class means, the one-sided rules raise an alarm
-only when the attack dominates the block. TCP detects $27\%$ of the blocks at $\rho=65\%$ and $99\%$ at
-$\rho=75\%$; the AND rule, slowed down by ICMP, reaches only $43\%$ at $\rho=75\%$. The band rule, calibrated on the
-benign variability only, already flags $59\%$ of the blocks at $\rho=15\%$ and $94\%$ at $\rho=20\%$, with $0$--$1\%$
-false alarms at $\rho=0$. For a security application this property matters more than a perfect score on pure blocks:
-an attack that produces a minority of the traffic is the common case, and it remains invisible to the laboratory
-NTC.
-
-\begin{figure}[t]
+\begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{contamination}
-\caption{Share of blocks flagged as malicious as a function of the share of malicious records in the block
-($B=500$, mean over 5 seeds). The dotted line marks $\rho=50\%$.}
-\label{fig:contamination}
+\caption{Fraction of 500-record blocks flagged as malicious when a share $\rho$ of their records is malicious and
+the rest benign (ToN\_IoT test records, mean over five seeds). The dotted line marks $\rho=50\%$.}
+\label{fig:contam}
 \end{figure}
 
-\subsection{Realistic Mixed Traffic and the Shuffling Paradox}\label{sec:mixed}
-Finally, we abandoned the pure blocks and cut the traffic in \emph{chronological order}, as a gateway would see it
-(Fig.~\ref{fig:mixed}). Two observations follow.
+The second half of \RQ{3} concerns blocks that are only partly malicious, which is what a link carries when an
+attack is a small part of the traffic. We built test blocks of $B=500$ with a controlled share $\rho$ of malicious
+records and measured how often each rule fires (Fig.~\ref{fig:contam}). Rules whose threshold lies between the
+two class means react only when the attack dominates the block: TCP flags $27\%$ of the blocks at $\rho=65\%$ and
+$99\%$ at $\rho=75\%$, and AND, held back by ICMP, reaches just $43\%$ at $\rho=75\%$. The Band TCP rule, whose
+threshold depends only on how much benign blocks vary, already fires on $59\%$ of the blocks at $\rho=15\%$ and
+$94\%$ at $\rho=20\%$, while raising $0$--$1\%$ false alarms at $\rho=0$. For a gateway this is the more relevant
+behaviour, since an attack that is a minority of the traffic is the normal case.
 
-\textbf{The shuffling paradox.} If the mixed blocks are built \emph{after} global shuffling, every block contains
-about $35\%$ malicious records, which is the dataset average. All 922 blocks then receive the majority label
-\emph{Benevolent}, and the problem degenerates: there is nothing to classify and no threshold can be learned.
-Shuffling, which is necessary to build the pure blocks of the laboratory, destroys the very structure (attack
-episodes) that a real detector must find.
+%======================================================================================================
+\section{RQ4: Can the Lab Score Be Trusted?}\label{sec:rq4}
+%======================================================================================================
+The lab protocol rests on a step that looks harmless: shuffling all records before cutting the blocks.
+Fig.~\ref{fig:shuffle} shows its effect on blocks of 1000 records. In file order (a), which in ToN\_IoT is
+essentially time order, the TCP fraction of benign blocks wanders from about $3\%$ to nearly $100\%$ as the activity
+of the testbed changes over the 27 days of capture. After shuffling (b) each block is a random sample of its class,
+and the two classes become two thin horizontal lines at $44\%$ and $93\%$. The benign standard deviation shrinks
+from $0.22$ to $0.02$, and a threshold between the two lines is trivially perfect.
 
-\textbf{Chronological blocks.} Without shuffling, attacks appear as episodes and most blocks are almost pure (only
-30 of 922 contain between $5\%$ and $95\%$ malicious records), but the benign profile is no longer stationary.
-The benign TCP share now has $\sigma_B = 0.22$ instead of $0.02$ (Fig.~\ref{fig:shuffling}a). Table~\ref{tab:mixed}
-shows the consequences, both for a random stratified split of the blocks and for a strictly temporal split (first
-$70\%$ of the capture for training, last $30\%$ for testing). TCP alone drops to Recall $0.930$ and FPR $0.072$. The
-OR rule reaches the highest recall ($0.992$), but its FPR of $0.488$ makes it unusable. The AND rule has the lowest
-FPR ($0.060$) under the random split, but in the temporal split it detects nothing, because the ICMP rule learned
-on the first part of the capture never fires on the second. The band rules fail completely: with $\sigma_B = 0.22$
-the $3\sigma$ band covers the whole $[0,1]$ interval. The best compromise on realistic traffic is given by the
-compound TCP $\wedge$ UDP rule and by the 2-of-3 vote (F1 $0.905$ and $0.903$; $0.939$ on the temporal split).
-
-\begin{figure}[t]
+\begin{figure*}[!t]
 \centering
-\includegraphics[width=\columnwidth]{mixed_blocks}
-\caption{Share of malicious records in consecutive mixed blocks ($B=500$) in chronological order and after global
-shuffling.}
-\label{fig:mixed}
-\end{figure}
+\includegraphics[width=0.92\textwidth]{shuffling}
+\caption{TCP fraction of benign and malicious 1000-record blocks of ToN\_IoT, (a) in the original (temporal) order
+of the file and (b) after a global shuffle.}
+\label{fig:shuffle}
+\end{figure*}
 
-\begin{table*}[t]
-\centering
-\caption{Performance on mixed blocks in chronological order ($B=500$): random stratified split of the blocks (mean
-$\pm$ std over 10 seeds) and temporal split (first 70\% of the capture for training).}
-\label{tab:mixed}
-\begin{tabular}{lcccccc}
-\toprule
-& \multicolumn{3}{c}{Random block split} & \multicolumn{3}{c}{Temporal split} \\
-\cmidrule(lr){2-4}\cmidrule(lr){5-7}
-Classifier & Recall & FPR & F1 & Recall & FPR & F1 \\
-\midrule
-\tab{mixed}
-\bottomrule
-\end{tabular}
-\end{table*}
+Shuffling also hides a paradox. If we shuffle and then cut \emph{mixed} blocks without separating the classes, as
+a gateway would, every block holds about $35\%$ malicious records, i.e.\ the dataset average. All 922 blocks are
+then labelled benign by majority, and there is nothing left to detect. The step that makes the laboratory example
+work is the same step that removes the attack episodes a real detector is supposed to find.
 
-\subsection{Generalisation to UNSW-NB15}
-To check whether the conclusions depend on the dataset, we ran the same pipeline on the partitioned UNSW-NB15
-dataset~\cite{unsw} (training and testing CSV files merged, $215{,}757$ TCP/UDP/ICMP records, nine attack
-categories). Its benign traffic is mostly TCP ($75\%$), and it contains only 15 ICMP records.
-
-Table~\ref{tab:unsw} (left) shows that the pure-block protocol again gives a perfect F1 for TCP, UDP, OR and 2-of-3.
-The learned rule, however, is now ``TCP share \emph{below} $0.63$'', because the malicious class is dominated by
-the UDP-based \emph{Generic} attacks. The AND rule detects nothing, since the ICMP threshold is $0$ and ``ICMP below
-$0$'' is never true: a degenerate feature silently disables a conjunctive rule. The thresholds learned on
-ToN\_IoT and applied to UNSW-NB15 (right) fail completely (F1 $0$ for TCP, FPR $1.0$ for OR), because the benign
-protocol mix of the two networks is different. Protocol-share thresholds describe a specific network and must be
-recalibrated for every deployment.
-
-\begin{table*}[t]
-\centering
-\caption{Results on UNSW-NB15 (pure blocks, $B=500$): thresholds learned on UNSW-NB15 (mean $\pm$ std over 10
-seeds) and thresholds learned on ToN\_IoT (cross-dataset, mean).}
-\label{tab:unsw}
-\begin{tabular}{lcccccc}
-\toprule
-& \multicolumn{3}{c}{Trained on UNSW-NB15} & \multicolumn{3}{c}{Trained on ToN\_IoT} \\
-\cmidrule(lr){2-4}\cmidrule(lr){5-7}
-Classifier & Recall & FPR & F1 & Recall & FPR & F1 \\
-\midrule
-\tab{unsw}
-\bottomrule
-\end{tabular}
-\end{table*}
-
-The per-category analysis (Table~\ref{tab:cat_unsw}) shows the price of the aggregated evaluation. Behind the
-perfect F1, the one-sided TCP rule detects \emph{none} of the Exploits, DoS, Backdoor and Analysis blocks. These
-attacks are TCP-heavy (TCP share up to $0.97$), so they lie on the opposite side of the benign profile compared
-with the Generic attacks that determined the threshold. The test set never revealed this because, after shuffling,
-malicious blocks are a mixture dominated by Generic traffic. The two-sided band detects all the Exploits blocks and
-$83\%$ of the Reconnaissance blocks with FPR $0.01$. Fuzzers (TCP $0.72$, very close to normal traffic) remain
-undetectable by any protocol-share rule.
-
-\begin{table*}[t]
-\centering
-\caption{Share of blocks flagged as malicious per category on UNSW-NB15 ($B=100$, test records). For
-\textit{Normal} it is the FPR. Categories with no complete test block are omitted.}
-\label{tab:cat_unsw}
-\begin{tabular}{lccccccccc}
-\toprule
-Category & Blocks & mean TCP share & TCP only & ICMP only & Multi (OR) & Multi (AND) & Band TCP & Band multi \\
-\midrule
-\tab{cat_unsw}
-\bottomrule
-\end{tabular}
-\end{table*}
-
-% =====================================================================================================
-\section{Discussion}
-% =====================================================================================================
-The experiments lead to a consistent picture of the strengths and limits of protocol-share NTCs.
-
-\textbf{Strengths.} The classifier is extremely lightweight. It needs a single pass over the protocol field, three
-counters per block and three comparisons, it requires no payload inspection, and it is therefore unaffected by
-encryption. On ToN\_IoT the protocol mix is a very strong signal, because seven of the nine attack types are almost
-purely TCP while benign IoT traffic is dominated by UDP/DNS. Learning the thresholds and their direction
-automatically removes the manual tuning of the laboratory and makes the same code work on different datasets.
-
-\textbf{Multi-threshold rules.} Combining protocols is useful only if the combination accounts for the quality of
-each feature. The OR rule is dominated by the noisiest feature (ICMP) and is the worst choice on small blocks and on
-realistic traffic. The AND rule is fragile, because a degenerate feature can disable it entirely. The 2-of-3 vote
-and the compound TCP $\wedge$ UDP rule are the most robust combinations. Because the three shares sum to one, UDP and
-TCP carry almost the same information, so the gain of a multi-feature rule over TCP alone is small.
-
-\textbf{Evaluation protocol.} The single-class shuffled blocks of the laboratory measure the separability of the
-\emph{class averages}, not the ability to detect an attack in real traffic. They hide the non-stationarity of
-benign traffic (a $10\times$ larger variance in chronological order), the attacks that differ from the average
-attack (DDoS, Exploits) and the behaviour with partially malicious blocks. A threshold between the class means
-detects an attack only when it makes up most of the block.
-
-\textbf{One-sided vs.\ two-sided rules.} Characterising only the benign traffic and flagging deviations in both
-directions removes the dependence on the ``average attack'', detects attacks with opposite protocol signatures, and
-lowers the minimum malicious share from about $65\%$ to about $15$--$20\%$. Its weakness is the assumption of a
-stable benign profile: when benign traffic drifts over time the band must be estimated over a sliding window, or the
-rule becomes useless.
-
-\textbf{Limits of the feature space.} Attacks whose protocol mix equals that of normal traffic (MITM in ToN\_IoT,
-Fuzzers in UNSW-NB15) cannot be detected by any rule on these features. Detecting them would require richer
-per-block statistics, such as ports, bytes per record, connection states or the number of distinct destinations.
-
-% =====================================================================================================
-\section{Conclusions}
-% =====================================================================================================
-\subsection{Final Remarks}
-We extended the laboratory NTC to a multi-threshold classifier on TCP, UDP and ICMP shares, with automatically
-learned thresholds and directions, and evaluated it with a proper train/test methodology on two datasets. Under the
-laboratory protocol the problem is essentially solved by a single TCP threshold (F1 $1.000$ at $B=500$), and the
-multi-threshold rules cannot improve on it. The most useful outcome of the multi-feature analysis is therefore
-critical. The OR combination degrades performance because of the weak ICMP feature, the 2-of-3 and TCP $\wedge$ UDP
-combinations are the most robust, and the real challenges of the approach are attacks with atypical protocol
-mixes, partially malicious blocks and non-stationary benign traffic. A two-sided band on the benign profile
-addresses the first two challenges on stationary data. None of the rules solves the third, which requires adaptive
-thresholds.
-
-\subsection{Future Developments}
-Three extensions follow directly from the results:
+We therefore evaluated three settings closer to deployment and collected them, with the lab protocol for reference,
+in Table~\ref{tab:stress}:
 \begin{itemize}
-\item an \emph{adaptive} benign profile estimated over a sliding window of recent blocks, so that the band rule
-can follow the drift of benign traffic;
-\item \emph{per-category} or multi-modal profiles of the malicious traffic, instead of a single malicious
-macro-class whose mean may lie on the wrong side of the benign profile;
-\item richer but still lightweight block features (bytes per record, connection states, number of distinct ports
-and destinations), to address the attacks that the protocol mix alone cannot reveal, while keeping the computational
-cost compatible with an IoT gateway.
+\item \emph{Time-ordered blocks}: mixed blocks cut in file order and split $70/30$ at random. Attacks now come in
+episodes, so most blocks are still nearly pure (only 30 of 922 contain between $5\%$ and $95\%$ malicious records),
+but the benign profile is no longer stationary.
+\item \emph{Temporal split}: the same blocks, but training on the first $70\%$ of the capture and testing on the
+last $30\%$.
+\item \emph{UNSW-NB15}: lab protocol on UNSW-NB15, with thresholds learned either on UNSW-NB15 itself or on
+ToN\_IoT.
 \end{itemize}
 
+\begin{table*}[!t]
+\centering
+\caption{F1 and FPR of the nine rules as the evaluation moves away from the lab protocol ($B=500$). Lab protocol and
+time-ordered blocks: mean over ten seeds; temporal split: single split; UNSW-NB15: mean over ten seeds, with
+thresholds learned on UNSW-NB15 or transferred from ToN\_IoT.}
+\label{tab:stress}
+\begin{tabular}{lcccccccc}
+\toprule
+& \multicolumn{2}{c}{Lab protocol} & \multicolumn{2}{c}{Time-ordered blocks} & \multicolumn{2}{c}{Temporal split} &
+\multicolumn{2}{c}{UNSW-NB15 (F1)} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+Rule & F1 & FPR & F1 & FPR & F1 & FPR & own thr. & ToN thr. \\
+\midrule
+\tab{stress}
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Three patterns stand out. First, the single-protocol rules lose their perfect score as soon as time order is
+kept: TCP drops to F1 $0.90$ with FPR $0.07$ (Recall $0.930$), and to F1 $0.94$ with FPR $0.08$ on the temporal
+split. Second, the rules built on the benign profile, which were the best answer to \RQ{3}, fail completely: with
+$\sigma_B=0.22$ the $3\sigma$ band covers the whole $[0,1]$ range and nothing is ever flagged. The two strengths are
+therefore in tension; a band is only useful if the benign profile it describes stays put. Third, conjunctions are
+brittle: on the temporal split the ICMP test learned on the first part of the capture never fires on the second,
+so AND detects nothing, and on UNSW-NB15 the ICMP threshold is $0$, so ``ICMP below $0$'' is never true and AND is
+silent there too. The TCP $\wedge$ UDP rule and the 2-of-3 vote are the most dependable choices across settings
+(F1 $0.905$ and $0.903$ on time-ordered blocks).
+
+The last two columns answer the question of portability. On UNSW-NB15 the lab protocol again gives F1 $1.00$ for
+TCP, UDP, OR and 2-of-3, which, as Fig.~\ref{fig:detmap}b showed, hides four undetected categories. With the
+thresholds learned on ToN\_IoT, TCP scores F1 $0$ and OR fires on every block (FPR $1.0$), because normal traffic
+on the two networks has a different protocol mix. Protocol-fraction thresholds describe one network and must be
+learned again for every deployment.
+
+%======================================================================================================
+\section{Threats to Validity}\label{sec:threats}
+%======================================================================================================
+Some choices limit how far our numbers can be generalised.
+\begin{itemize}
+\item \emph{Unit of analysis.} ToN\_IoT and UNSW-NB15 provide connection records, not packets. A packet-level
+count would weight long connections more heavily and could change the protocol fractions.
+\item \emph{Block labels.} A block takes the label of its majority. Under the lab protocol all blocks are pure, but
+in the mixed settings a block that is $45\%$ malicious counts as benign, and flagging it is scored as a false
+positive.
+\item \emph{Small classes.} The per-attack results rely on a single seed and, for some types, on very few blocks
+(three for man-in-the-middle, one each for Analysis and Backdoor in UNSW-NB15). Those cells are indications, not
+estimates.
+\item \emph{Temporal split.} It is a single split of one capture, so it gives no variance and may depend on where
+the cut falls.
+\item \emph{Thresholds at the edge.} With $B=500$ the ICMP threshold is about $0.004$, i.e.\ two records per block;
+its behaviour is dominated by the discreteness of the counts rather than by the Gaussian fit.
+\end{itemize}
+
+%======================================================================================================
+\section{Conclusion}\label{sec:concl}
+%======================================================================================================
+We generalised the laboratory TCP-fraction detector to nine rules over three protocol fractions with learned
+thresholds and directions, and evaluated it on held-out data from two datasets. Our answers to the four questions
+are the following. (\RQ{1}) Under the lab protocol TCP alone is already perfect; adding protocols cannot help, and
+OR or AND combinations hurt because ICMP is a weak, discrete feature. (\RQ{2}) Around 50 records per block suffice
+for the TCP rule, while any rule that depends on ICMP falls apart on small blocks. (\RQ{3}) One-sided thresholds
+between the class means miss attacks whose protocol mix differs from the average attack (DDoS, Exploits, DoS) and
+need about two-thirds malicious records in a block; a $3\sigma$ band on the benign profile catches those attacks and
+reacts at $15$--$20\%$. (\RQ{4}) The perfect lab score is largely a product of the global shuffle: in time order the
+FPR rises to about $7\%$, the band rules stop working, and the thresholds do not transfer between networks.
+
+The most promising next step follows directly from the tension between \RQ{3} and \RQ{4}: estimate the benign mean
+and spread over a sliding window of recent blocks, so that a band rule can follow slow drift while still reacting
+to sudden deviations. Two further directions are to model the malicious traffic with several profiles instead of a
+single macro-class, and to add other cheap per-block counters, such as bytes per record, connection states, or
+distinct destination ports, for the attacks that the protocol mix cannot reveal.
+
 \begin{thebibliography}{9}
-\bibitem{lab} G. Pettorru, \emph{Lab \#2: Network Traffic Classification}. Laboratory slides for the Network
-Security course, DIEE -- Department of Electrical and Electronic Engineering, University of Cagliari, November 21th,
-2025.
+\bibitem{lab} G. Pettorru, ``Lab \#2: Network traffic classification,'' laboratory slides, Network Security
+course, DIEE, University of Cagliari, Nov. 2025.
 \bibitem{toniot} T. M. Booij, I. Chiscop, E. Meeuwissen, N. Moustafa and F. T. H. den Hartog, ``ToN\_IoT: The role
 of heterogeneity and the need for standardization of features and attack types in IoT network intrusion data
 sets,'' \emph{IEEE Internet of Things Journal}, vol. 9, no. 1, pp. 485--496, Jan. 2022.
 \bibitem{unsw} N. Moustafa and J. Slay, ``UNSW-NB15: A comprehensive data set for network intrusion detection
-systems (UNSW-NB15 network data set),'' in \emph{Proc. Military Communications and Information Systems Conference
+systems (UNSW-NB15 network data set),'' in \emph{Proc. Military Communications and Information Systems Conf.
 (MilCIS)}, Canberra, Australia, 2015, pp. 1--6.
 \bibitem{youden} W. J. Youden, ``Index for rating diagnostic tests,'' \emph{Cancer}, vol. 3, no. 1, pp. 32--35,
 1950.
-\bibitem{pandas} W. McKinney, ``Data structures for statistical computing in Python,'' in \emph{Proc. 9th Python in
-Science Conference}, 2010, pp. 56--61.
-\bibitem{numpy} C. R. Harris \emph{et al.}, ``Array programming with NumPy,'' \emph{Nature}, vol. 585, pp. 357--362,
-2020.
-\bibitem{repo} F. Pili and E. Arzedi, \emph{Source code of the Multi-Threshold NTC project}. GitHub repository, 2026. Available
-at: \url{https://github.com/fpili20/NS-Project}
+\bibitem{repo} F. Pili and E. Arzedi, ``NS-Project: multi-threshold NTC,'' source code, 2026. [Online]. Available:
+\url{https://github.com/fpili20/NS-Project}
 \end{thebibliography}
 
 \end{document}
